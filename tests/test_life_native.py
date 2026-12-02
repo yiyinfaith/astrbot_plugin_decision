@@ -107,7 +107,7 @@ def native(tmp_path, monkeypatch, request):
         StarHandlerMetadata,
         star_handlers_registry,
     )
-    from decision.life_agent import apply_wakeup_metadata
+    from decision.life_agent import apply_proactive_history_note, apply_wakeup_metadata
 
     monkeypatch.setattr(
         "astrbot.core.astr_agent_runtime.main_agent.knowledge_base.apply_knowledge_base",
@@ -252,12 +252,25 @@ def native(tmp_path, monkeypatch, request):
     async def _wakeup_hook(ev):
         apply_wakeup_metadata(runtime, ev)
 
+    async def _agent_done_hook(ev, run_context, response):
+        # Mirrors main.py life_agent_done for proactive turns.
+        if ev.get_extra("decision_life_proactive", False):
+            apply_proactive_history_note(runtime, ev, run_context)
+
     meta = StarHandlerMetadata(
         event_type=EventType.OnWaitingLLMRequestEvent,
         handler_full_name="test_life_native.life_prepare_wakeup",
         handler_name="life_prepare_wakeup",
         handler_module_path="tests.test_life_native",
         handler=_wakeup_hook,
+        event_filters=[],
+    )
+    done_meta = StarHandlerMetadata(
+        event_type=EventType.OnAgentDoneEvent,
+        handler_full_name="test_life_native.life_agent_done",
+        handler_name="life_agent_done",
+        handler_module_path="tests.test_life_native",
+        handler=_agent_done_hook,
         event_filters=[],
     )
     prev_star = star_map.get("tests.test_life_native")
@@ -269,15 +282,14 @@ def native(tmp_path, monkeypatch, request):
         reserved=False,
     )
     star_handlers_registry.append(meta)
+    star_handlers_registry.append(done_meta)
 
     def _cleanup_hook():
-        if meta in star_handlers_registry:
-            star_handlers_registry.remove(meta)
-        handlers_map_list = star_handlers_registry.star_handlers_map.get(
-            meta.handler_full_name
-        )
-        if handlers_map_list is meta:
-            star_handlers_registry.star_handlers_map.pop(meta.handler_full_name, None)
+        for item in (meta, done_meta):
+            if item in star_handlers_registry:
+                star_handlers_registry.remove(item)
+            if star_handlers_registry.star_handlers_map.get(item.handler_full_name) is item:
+                star_handlers_registry.star_handlers_map.pop(item.handler_full_name, None)
         if prev_star is None:
             star_map.pop("tests.test_life_native", None)
         else:

@@ -230,6 +230,7 @@ class LifeRuntime(VirtualLifeBase):
         self._delivery_contact_ids = {}
         self._delivery_persona_ids = {}
         self._proactive_send_hooks = {}
+        self._proactive_history_notes = {}
         self.weather = WeatherService(self)
         # Trigger and intent of the candidate being judged, for its records.
         self._audit_context: dict[str, tuple[str, str]] = {}

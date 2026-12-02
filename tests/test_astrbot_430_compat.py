@@ -216,3 +216,78 @@ async def test_persona_resolver_handles_v430_three_tuple():
     resolved = await PersonaResolver(ctx).resolve("aiocqhttp:GroupMessage:123")
     assert resolved.id == "alice"
     assert resolved.prompt == "Alice prompt"
+
+
+def test_usage_proxy_reads_turn_usage_tokens():
+    from decision.life_agent import _usage_proxy
+    from decision.usage_meter import response_usage
+
+    # TurnResult.usage is a TurnUsage; token counts live under ``tokens``.
+    turn = SimpleNamespace(
+        usage=SimpleNamespace(tokens=SimpleNamespace(input_tokens=1200, output_tokens=80)),
+        text="你好呀",
+    )
+    proxy = _usage_proxy(turn)
+    assert response_usage(proxy) == (1200, 80)
+    assert proxy.completion_text == "你好呀"
+    unknown = _usage_proxy(SimpleNamespace(usage=SimpleNamespace(tokens=SimpleNamespace()), text="x"))
+    assert response_usage(unknown) is None
+
+
+def test_proactive_note_replaces_request_inside_the_turn():
+    from decision.life_agent import apply_proactive_history_note
+
+    class Segment:
+        def __init__(self, role, content):
+            self.role = role
+            self.content = content
+
+        def model_copy(self, update):
+            return Segment(self.role, update.get("content", self.content))
+
+    umo = "aiocqhttp:FriendMessage:1"
+    runtime = SimpleNamespace(_proactive_history_notes={(umo, 3): ("INTERNAL_REQUEST", "NOTE")})
+    extras = {
+        "agent_metadata": {"astrbot_plugin_decision": {"kind": "life_proactive", "generation": 3}}
+    }
+    event = SimpleNamespace(unified_msg_origin=umo, get_extra=lambda key, default=None: extras.get(key, default))
+    run_context = SimpleNamespace(
+        messages=[
+            Segment("system", "sys"),
+            Segment("user", "earlier"),
+            Segment("user", [SimpleNamespace(type="text", text="time\nINTERNAL_REQUEST")]),
+            Segment("assistant", "hi"),
+        ]
+    )
+    assert apply_proactive_history_note(runtime, event, run_context)
+    assert [m.content for m in run_context.messages] == ["sys", "earlier", "NOTE", "hi"]
+
+    other = SimpleNamespace(unified_msg_origin=umo, get_extra=lambda key, default=None: default)
+    assert not apply_proactive_history_note(runtime, other, run_context)
+
+
+def test_settle_turn_never_touches_the_next_user_turn():
+    from decision.life_agent import _rollback_unsent_turn, _settle_delivered_turn
+
+    history = [
+        {"role": "user", "content": "old"},
+        {"role": "assistant", "content": "old reply"},
+        {"role": "user", "content": "NOTE"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "1"}]},
+        {"role": "tool", "content": "photo sent"},
+        {"role": "assistant", "content": "undelivered text"},
+        {"role": "user", "content": "user replied"},
+        {"role": "assistant", "content": "answer to user"},
+    ]
+    # Final text was not delivered: drop it, keep the tool history and the next turn.
+    settled = _settle_delivered_turn(history, "INTERNAL_REQUEST", "NOTE", final_delivered=False)
+    assert [m["content"] for m in settled][-3:] == ["photo sent", "user replied", "answer to user"]
+    assert "undelivered text" not in json.dumps(settled, ensure_ascii=False)
+    # Delivered and already noted inside the turn: nothing to rewrite.
+    assert _settle_delivered_turn(history, "INTERNAL_REQUEST", "NOTE", final_delivered=True) is None
+    # The hook did not run: the request is still replaced after the fact.
+    raw = [{"role": "user", "content": "INTERNAL_REQUEST"}, {"role": "assistant", "content": "hi"}]
+    assert _settle_delivered_turn(raw, "INTERNAL_REQUEST", "NOTE", True)[0]["content"] == "NOTE"
+    # Nothing sent: only this turn is removed.
+    rolled = _rollback_unsent_turn(history, "INTERNAL_REQUEST", "NOTE")
+    assert [m["content"] for m in rolled] == ["old", "old reply", "user replied", "answer to user"]

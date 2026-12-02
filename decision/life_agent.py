@@ -52,16 +52,44 @@ def _message_text(content: Any) -> str:
     return ""
 
 
-def _rollback_unsent_turn(history: list[dict[str, Any]], prompt: str) -> list[dict[str, Any]] | None:
-    """Remove only the unsent proactive turn without dropping concurrent user messages."""
+PROACTIVE_HISTORY_PREFIX = "[机器人主动发起事件，并非用户发言]\n"
 
+
+def _segment_role(message: Any) -> str:
+    if isinstance(message, Mapping):
+        return str(message.get("role", "") or "")
+    return str(getattr(message, "role", "") or "")
+
+
+def _segment_text(message: Any) -> str:
+    """Return the text of a history dict or an AstrBot ``Message`` segment."""
+
+    if isinstance(message, Mapping):
+        return _message_text(message.get("content"))
+    content = getattr(message, "content", None)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = []
+        for part in content:
+            if isinstance(part, Mapping):
+                if part.get("type") == "text":
+                    texts.append(str(part.get("text", "") or ""))
+            elif getattr(part, "type", None) == "text":
+                texts.append(str(getattr(part, "text", "") or ""))
+        return "".join(texts)
+    return ""
+
+
+def _turn_bounds(history: list[Any], markers: tuple[str, ...]) -> tuple[int, int] | None:
+    """Locate the proactive turn: its user message and the next real user message."""
+
+    markers = tuple(marker for marker in markers if marker)
     start_idx = None
     for idx in range(len(history) - 1, -1, -1):
         msg = history[idx]
-        if (
-            isinstance(msg, dict)
-            and msg.get("role") == "user"
-            and prompt in _message_text(msg.get("content"))
+        if _segment_role(msg) == "user" and any(
+            marker in _segment_text(msg) for marker in markers
         ):
             start_idx = idx
             break
@@ -70,26 +98,113 @@ def _rollback_unsent_turn(history: list[dict[str, Any]], prompt: str) -> list[di
     end_idx = len(history)
     for idx in range(start_idx + 1, len(history)):
         msg = history[idx]
-        if not isinstance(msg, dict):
-            continue
-        if msg.get("role") == "user":
-            text = _message_text(msg.get("content"))
-            if not text.startswith("[Image from tool '"):
-                end_idx = idx
-                break
+        if _segment_role(msg) == "user" and not _segment_text(msg).startswith(
+            "[Image from tool '"
+        ):
+            end_idx = idx
+            break
+    return start_idx, end_idx
+
+
+def _rollback_unsent_turn(history: list[dict[str, Any]], *markers: str) -> list[dict[str, Any]] | None:
+    """Remove only the unsent proactive turn without dropping concurrent user messages."""
+
+    bounds = _turn_bounds(history, markers)
+    if bounds is None:
+        return None
+    start_idx, end_idx = bounds
     return history[:start_idx] + history[end_idx:]
 
 
-def _usage_proxy(turn_result: Any) -> Any:
-    usage = getattr(turn_result, "usage", None)
-    if usage is None:
+def _settle_delivered_turn(
+    history: list[dict[str, Any]],
+    prompt: str,
+    note: str,
+    final_delivered: bool,
+) -> list[dict[str, Any]] | None:
+    """Fix this turn's history after delivery, never touching later turns.
+
+    The ``on_agent_done`` hook normally swaps the internal request for ``note``
+    inside the turn. This only covers what is known after the turn: a final
+    reply that was not delivered, or a hook that did not run.
+
+    Returns:
+        The corrected history, or ``None`` when nothing needs to change.
+    """
+
+    bounds = _turn_bounds(history, (prompt, note))
+    if bounds is None:
         return None
+    start_idx, end_idx = bounds
+    updated = list(history)
+    changed = False
+    if prompt and prompt in _segment_text(updated[start_idx]):
+        updated[start_idx] = {"role": "user", "content": note}
+        changed = True
+    last = updated[end_idx - 1] if end_idx - 1 > start_idx else None
+    if (
+        not final_delivered
+        and isinstance(last, dict)
+        and last.get("role") == "assistant"
+        and not last.get("tool_calls")
+    ):
+        # A tool may already have delivered media before the final text was
+        # invalidated. Keep that tool history, never keep an unsent reply.
+        del updated[end_idx - 1]
+        changed = True
+    return updated if changed else None
+
+
+def apply_proactive_history_note(runtime: Any, event: Any, run_context: Any) -> bool:
+    """Save this proactive turn's request as a Bot-origin note, inside the turn.
+
+    Called from ``on_agent_done``. AstrBot stages run-context edits made by
+    hooks and saves them with the turn, so the history never shows the
+    internal generation request as a human message, and no later rewrite has
+    to race the next user turn's revision check.
+    """
+
+    if run_context is None or runtime is None:
+        return False
+    meta = event.get_extra("agent_metadata", None)
+    decision_meta = meta.get("astrbot_plugin_decision") if isinstance(meta, Mapping) else None
+    if not isinstance(decision_meta, Mapping) or decision_meta.get("kind") != "life_proactive":
+        return False
+    notes = getattr(runtime, "_proactive_history_notes", None)
+    entry = (
+        notes.get((str(event.unified_msg_origin), int(decision_meta.get("generation", 0) or 0)))
+        if isinstance(notes, dict)
+        else None
+    )
+    messages = getattr(run_context, "messages", None)
+    if not entry or not isinstance(messages, list):
+        return False
+    prompt, note = entry
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if _segment_role(msg) != "user" or prompt not in _segment_text(msg):
+            continue
+        if isinstance(msg, dict):
+            messages[idx] = {**msg, "content": note}
+        else:
+            messages[idx] = msg.model_copy(update={"content": note})
+        return True
+    return False
+
+
+def _usage_proxy(turn_result: Any) -> Any:
+    """Adapt ``TurnResult.usage.tokens`` to what ``usage_meter.record`` reads."""
+
+    if turn_result is None:
+        return None
+    usage = getattr(turn_result, "usage", None)
+    tokens = getattr(usage, "tokens", usage)
     return SimpleNamespace(
         usage=SimpleNamespace(
-            input_tokens=getattr(usage, "input_tokens", None),
-            output_tokens=getattr(usage, "output_tokens", None),
-            total=getattr(usage, "total_tokens", None),
-        )
+            input=getattr(tokens, "input_tokens", None),
+            output=getattr(tokens, "output_tokens", None),
+        ),
+        completion_text=str(getattr(turn_result, "text", "") or ""),
     )
 
 
@@ -398,6 +513,12 @@ async def dispatch_life_agent(
     guards = getattr(runtime, "_proactive_send_hooks", None)
     if isinstance(guards, dict):
         guards[guard_key] = send
+    history_note = PROACTIVE_HISTORY_PREFIX + runtime.config["delivery_settings"][
+        "proactive_history_note_template"
+    ].replace("{intent}", intent)
+    notes = getattr(runtime, "_proactive_history_notes", None)
+    if isinstance(notes, dict):
+        notes[guard_key] = (prompt, history_note)
 
     run = None
     turn_result = None
@@ -531,6 +652,8 @@ async def dispatch_life_agent(
     finally:
         if isinstance(guards, dict):
             guards.pop(guard_key, None)
+        if isinstance(notes, dict):
+            notes.pop(guard_key, None)
         delivery = getattr(runtime, "delivery", None)
         if actual_texts and delivery:
             ident = runtime._delivery_contact_ids.get(umo) or runtime.ledger.new_id()
@@ -547,49 +670,24 @@ async def dispatch_life_agent(
                 logger.warning(
                     "Decision 主动消息已经发送，记录保存失败：%s", type(exc).__name__
                 )
-        if conv_mgr is not None:
+        # The turn saved its own history, with the request already replaced by
+        # the note in on_agent_done. Rewrite afterwards only to correct what
+        # is known after delivery, and only inside this turn's messages: the
+        # next user turn may already be running on this conversation.
+        if conv_mgr is not None and run is not None:
             try:
                 target_cid = turn_cid or await conv_mgr.get_curr_conversation_id(umo)
-                if sent and target_cid:
-                    conv = await conv_mgr.get_conversation(umo, target_cid)
-                    history = _parse_history(getattr(conv, "history", None)) if conv else None
-                    if isinstance(history, list):
-                        note = runtime.config["delivery_settings"][
-                            "proactive_history_note_template"
-                        ].replace("{intent}", intent)
-                        replacement_note = "[机器人主动发起事件，并非用户发言]\n" + note
-                        replaced = False
-                        for idx in range(len(history) - 1, -1, -1):
-                            msg = history[idx]
-                            if (
-                                isinstance(msg, dict)
-                                and msg.get("role") == "user"
-                                and prompt in _message_text(msg.get("content"))
-                            ):
-                                history[idx] = {"role": "user", "content": replacement_note}
-                                replaced = True
-                                break
-                        if (
-                            not final_delivery
-                            and history
-                            and isinstance(history[-1], dict)
-                            and history[-1].get("role") == "assistant"
-                            and not history[-1].get("tool_calls")
-                        ):
-                            history.pop()
-                        if replaced or not final_delivery:
-                            await conv_mgr.update_conversation(umo, target_cid, history=history)
-                elif not sent and target_cid and pre_history is not None:
-                    conv = await conv_mgr.get_conversation(umo, target_cid)
-                    current_history = (
-                        _parse_history(getattr(conv, "history", None)) if conv else None
+                conv = await conv_mgr.get_conversation(umo, target_cid) if target_cid else None
+                history = _parse_history(getattr(conv, "history", None)) if conv else None
+                corrected = None
+                if isinstance(history, list) and sent:
+                    corrected = _settle_delivered_turn(
+                        history, prompt, history_note, final_delivery
                     )
-                    if current_history is not None and current_history != pre_history:
-                        rolled_back = _rollback_unsent_turn(current_history, prompt)
-                        if rolled_back is not None and rolled_back != current_history:
-                            await conv_mgr.update_conversation(
-                                umo, target_cid, history=rolled_back
-                            )
+                elif isinstance(history, list) and pre_history is not None and history != pre_history:
+                    corrected = _rollback_unsent_turn(history, prompt, history_note)
+                if corrected is not None and corrected != history:
+                    await conv_mgr.update_conversation(umo, target_cid, history=corrected)
             except Exception as exc:
                 logger.warning(
                     "Decision Engine 主动消息历史整理失败：%s", str(exc)[:160]

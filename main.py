@@ -1130,6 +1130,10 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
     async def life_agent_done(self, event, run_context, response):
         # One reference per call: a settings save may swap the runtime meanwhile.
         runtime = self._life_runtime
+        if runtime and event.get_extra("decision_life_proactive", False):
+            from .decision.life_agent import apply_proactive_history_note
+
+            apply_proactive_history_note(runtime, event, run_context)
         if runtime and event.get_extra("decision_life_counted", False):
             event.set_extra("decision_life_counted", False)
             await runtime.defer_agent_release(event, run_context, response)
