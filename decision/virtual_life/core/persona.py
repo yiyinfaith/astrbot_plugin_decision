@@ -16,16 +16,36 @@ class PersonaResolver:
         self.context = context
 
     async def resolve(self, umo: str | None) -> PersonaContext:
+        if umo:
+            resolver = getattr(self.context.persona_manager, "resolve_selected_persona", None)
+            if callable(resolver):
+                platform_name = ""
+                try:
+                    platform = self.context.get_platform_inst(umo.split(":", 1)[0])
+                    platform_name = platform.meta().name if platform else ""
+                except (AttributeError, ValueError):
+                    pass
+                try:
+                    resolved = await resolver(umo=umo, platform_name=platform_name)
+                    if isinstance(resolved, tuple) and len(resolved) >= 2:
+                        pid, persona = resolved[0], resolved[1]
+                        prompt = str((persona or {}).get("prompt", "") or "").strip()
+                        if prompt:
+                            return PersonaContext(str(pid or "default"), prompt)
+                except TypeError:
+                    pass
+                except Exception as exc:
+                    logger.warning("[虚拟人生] 读取会话人格失败 %s: %s", umo, exc)
+
         conversation_persona_id = None
         if umo:
             try:
-                conversation_id = await self.context.conversation_manager.get_curr_conversation_id(
-                    umo
+                conv_mgr = getattr(self.context, "conversations", None) or getattr(
+                    self.context, "conversation_manager", None
                 )
+                conversation_id = await conv_mgr.get_curr_conversation_id(umo)
                 if conversation_id:
-                    conversation = await self.context.conversation_manager.get_conversation(
-                        umo, conversation_id
-                    )
+                    conversation = await conv_mgr.get_conversation(umo, conversation_id)
                     conversation_persona_id = getattr(conversation, "persona_id", None)
             except Exception as exc:
                 logger.warning("[虚拟人生] 读取会话人格失败 %s: %s", umo, exc)

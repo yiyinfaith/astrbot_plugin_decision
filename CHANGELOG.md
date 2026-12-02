@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.16 (2026-12-02)
+
+### AstrBot v4.30.0 适配
+
+- **Agent Runtime 重构适配**：虚拟生活主动发起改用 `ctx.agent.run_turn()` 与 `AgentWakeupEvent` 提交和消费输出，移除对已移除的 `astr_main_agent` 与 `CronMessageEvent` 的依赖；通过 `agent_metadata` 与等待请求钩子完整保留主动模型选择、媒体配额、日程与人际网络注入及发送校验。
+- **事件溯源会话历史适配**：主动发起发送后精确整理（并支持失败/取消回滚）事件溯源历史；工具调用历史上下文优化适配 `save_agent_history` 与请求期上下文清洗。
+- **新版子代理（SubAgent）与人格接口适配**：支持发现与过滤 AstrBot v4.30.0 `<subagent_instructions><agent_configs>` 配置式子代理（并保持对 `HandoffTool` 兼容），内置运行时工具（`astrbot.core.astr_agent_runtime.*`）正确归类为内置工具；人格解析统一适配新版 `resolve_selected_persona()` 三元组返回与会话配置映射 overrides；修复 `computer_use_runtime` 读取路径并兼容 `<skills_instructions>` 过滤。
+- **MCP 工具统一命名适配**：识别 `mcp__<server>__<tool>` 命名与服务器来源展示，并支持将旧版保存的 MCP 始终保留 / 推荐配置平滑映射至新命名。
+- **公共 API 与元数据规范化**：优先使用 `astrbot.api` / `astrbot.api.agents` / `astrbot.api.event` / `astrbot.api.platform` / `astrbot.api.provider` 与 `context.conversations`，`metadata.yaml` 更新最低版本为 `>=4.30.0,<5`、`category: ai_context` 并声明 `views`。
+
 ## 0.4.15 (2026-11-13)
 
 ### 回退决策模型

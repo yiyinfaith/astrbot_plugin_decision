@@ -127,7 +127,7 @@ def build_tools(runtime: Any, kinds: tuple[str, ...]) -> list[Any]:
     expose only the modalities they pay for.
     """
 
-    from astrbot.core.agent.tool import FunctionTool
+    from astrbot.api import FunctionTool
 
     specs = (
         ("understand_image", "image", "理解当前会话中的图片。动图会按帧序列理解动画过程。"),

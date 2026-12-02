@@ -254,20 +254,21 @@ def test_pre_048_single_legacy_threshold_still_covers_relevance():
 
 
 def test_usage_rows_recorded_under_the_old_label_are_merged(tmp_path):
+    from datetime import date
     from decision.usage_meter import UsageMeter
 
+    day = date.today().isoformat()
     path = tmp_path / "usage.json"
     row = {"calls": 2, "failures": 1, "input_tokens": 10, "output_tokens": 4, "estimated": 2}
     path.write_text(
-        json.dumps({"2026-11-12": {"Jev·能力决策": row, "决策·能力决策": dict(row)}}),
+        json.dumps({day: {"Jev·能力决策": row, "决策·能力决策": dict(row)}}),
         encoding="utf-8",
     )
     meter = UsageMeter(path)
     meter.save()
     saved = json.loads(path.read_text(encoding="utf-8"))
-    if "2026-11-12" in saved:  # older than the 14-day window is pruned on save
-        assert list(saved["2026-11-12"]) == ["决策·能力决策"]
-    assert meter._days["2026-11-12"]["决策·能力决策"]["calls"] == 4
+    assert list(saved[day]) == ["决策·能力决策"]
+    assert meter._days[day]["决策·能力决策"]["calls"] == 4
 
 
 def test_old_audit_records_are_reworded(tmp_path):

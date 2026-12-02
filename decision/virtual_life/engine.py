@@ -10,13 +10,12 @@ import uuid
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from astrbot.api import logger
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.agents import TextPart
 from astrbot.api.event import AstrMessageEvent, MessageChain
 from astrbot.api.message_components import Image, Record, Reply
+from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, StarTools
-from astrbot.core.agent.message import TextPart
-from astrbot.core.config.astrbot_config import AstrBotConfig
-from astrbot.core.provider.entities import LLMResponse, ProviderRequest
 from astrbot.core.star.filter.command import CommandFilter, GreedyStr
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.regex import RegexFilter

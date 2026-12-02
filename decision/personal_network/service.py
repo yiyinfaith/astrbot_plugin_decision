@@ -30,7 +30,7 @@ from astrbot.api.web import (
     json_response,
     request,
 )
-from astrbot.core.agent.message import TextPart
+from astrbot.api.agents import TextPart
 from PIL import Image, UnidentifiedImageError
 
 from ..life_config import life_defaults
@@ -180,12 +180,29 @@ class PersonalNetworkService:
             Active AstrBot persona identifier.
         """
         if umo:
+            resolver = getattr(self.context.persona_manager, "resolve_selected_persona", None)
+            if callable(resolver):
+                platform_name = ""
+                try:
+                    platform = self.context.get_platform_inst(umo.split(":", 1)[0])
+                    platform_name = platform.meta().name if platform else ""
+                except (AttributeError, ValueError):
+                    pass
+                try:
+                    resolved = await resolver(umo=umo, platform_name=platform_name)
+                    if isinstance(resolved, tuple) and resolved and resolved[0]:
+                        return str(resolved[0])
+                except TypeError:
+                    pass
+                except Exception as exc:
+                    logger.warning("[PersonalNetwork] Failed to resolve selected persona: %s", exc)
             try:
-                conversation_id = await self.context.conversation_manager.get_curr_conversation_id(
+                conv_mgr = getattr(self.context, "conversations", None) or self.context.conversation_manager
+                conversation_id = await conv_mgr.get_curr_conversation_id(
                     umo
                 )
                 if conversation_id:
-                    conversation = await self.context.conversation_manager.get_conversation(
+                    conversation = await conv_mgr.get_conversation(
                         umo, conversation_id
                     )
                     persona_id = getattr(conversation, "persona_id", None)

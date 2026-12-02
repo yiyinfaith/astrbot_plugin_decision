@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
@@ -133,7 +134,65 @@ def install() -> None:
     if not hasattr(astrbot, "logger"):
         astrbot.logger = _TestLogger()
     api = module("astrbot.api")
+    api.__path__ = []
     api.logger = astrbot.logger
+    if not hasattr(api, "AstrBotConfig"):
+        api.AstrBotConfig = dict
+    if not hasattr(api, "FunctionTool"):
+        api.FunctionTool = type("FunctionTool", (), {})
+    if not hasattr(api, "ToolSet"):
+        api.ToolSet = type("ToolSet", (), {})
+    agents = module("astrbot.api.agents")
+    agents.TextPart = TextPart
+    if not hasattr(agents, "ToolSet"):
+        agents.ToolSet = api.ToolSet
+    if not hasattr(agents, "FunctionTool"):
+        agents.FunctionTool = api.FunctionTool
+    if not hasattr(agents, "AssistantMessageSegment"):
+        agents.AssistantMessageSegment = type(
+            "AssistantMessageSegment", (), {"__init__": lambda self, content=None: setattr(self, "content", content)}
+        )
+    if not hasattr(agents, "UserMessageSegment"):
+        agents.UserMessageSegment = type(
+            "UserMessageSegment", (), {"__init__": lambda self, content=None: setattr(self, "content", content)}
+        )
+    event_mod = module("astrbot.api.event")
+    if not hasattr(event_mod, "AstrMessageEvent"):
+        event_mod.AstrMessageEvent = object
+    if not hasattr(event_mod, "MessageChain"):
+        event_mod.MessageChain = list
+    event_filter = module("astrbot.api.event.filter")
+    if not hasattr(event_filter, "EventMessageType"):
+        event_filter.EventMessageType = type(
+            "EventMessageType", (), {"GROUP_MESSAGE": 1, "PRIVATE_MESSAGE": 2}
+        )
+    if not hasattr(event_mod, "filter"):
+        event_mod.filter = event_filter
+    platform_mod = module("astrbot.api.platform")
+    if not hasattr(platform_mod, "MessageType"):
+        platform_mod.MessageType = type(
+            "MessageType", (), {"GROUP_MESSAGE": 1, "FRIEND_MESSAGE": 2}
+        )
+    if not hasattr(platform_mod, "MessageSession"):
+        platform_mod.MessageSession = type(
+            "MessageSession", (), {"from_str": staticmethod(lambda s: s)}
+        )
+    provider_mod = module("astrbot.api.provider")
+    if not hasattr(provider_mod, "ProviderRequest"):
+        provider_mod.ProviderRequest = object
+    if not hasattr(provider_mod, "LLMResponse"):
+        provider_mod.LLMResponse = type("LLMResponse", (), {})
+    star_mod = module("astrbot.api.star")
+    if not hasattr(star_mod, "Context"):
+        star_mod.Context = object
+    if not hasattr(star_mod, "Star"):
+        star_mod.Star = type("Star", (), {})
+    if not hasattr(star_mod, "StarTools"):
+        star_mod.StarTools = type(
+            "StarTools",
+            (),
+            {"get_data_dir": staticmethod(lambda *a, **k: Path("."))},
+        )
     web = module("astrbot.api.web")
     web.PluginUploadFile = PluginUploadFile
     web.json_response = json_response
@@ -144,13 +203,72 @@ def install() -> None:
     components = module("astrbot.api.message_components")
     components.Plain = Plain
     components.Image = Image
+    if not hasattr(components, "Record"):
+        components.Record = type("Record", (), {})
+    if not hasattr(components, "Reply"):
+        components.Reply = type("Reply", (), {})
+    if not hasattr(components, "At"):
+        components.At = type("At", (), {})
     core = module("astrbot.core")
+    core.__path__ = []
     agent = module("astrbot.core.agent")
+    agent.__path__ = []
+    handoff = module("astrbot.core.agent.handoff")
+    if not hasattr(handoff, "HandoffTool"):
+        handoff.HandoffTool = type("HandoffTool", (), {})
+    agent_tool = module("astrbot.core.agent.tool")
+    if not hasattr(agent_tool, "FunctionTool"):
+        agent_tool.FunctionTool = api.FunctionTool
+    if not hasattr(agent_tool, "ToolSet"):
+        agent_tool.ToolSet = api.ToolSet
     message = module("astrbot.core.agent.message")
     message.TextPart = TextPart
+    utils = module("astrbot.core.utils")
+    utils.__path__ = []
+    astrbot_path_mod = module("astrbot.core.utils.astrbot_path")
+    if not hasattr(astrbot_path_mod, "get_astrbot_config_path"):
+        astrbot_path_mod.get_astrbot_config_path = lambda: str(Path("."))
+    session_lock_mod = module("astrbot.core.utils.session_lock")
+    if not hasattr(session_lock_mod, "session_lock_manager"):
+        class _DummyLock:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        session_lock_mod.session_lock_manager = type(
+            "SessionLockManager", (), {"acquire_lock": lambda self, *a, **k: _DummyLock()}
+        )()
+    core_star = module("astrbot.core.star")
+    core_star.__path__ = []
+    core_filter = module("astrbot.core.star.filter")
+    core_filter.__path__ = []
+    core_cmd = module("astrbot.core.star.filter.command")
+    if not hasattr(core_cmd, "CommandFilter"):
+        core_cmd.CommandFilter = type("CommandFilter", (), {})
+    if not hasattr(core_cmd, "GreedyStr"):
+        core_cmd.GreedyStr = str
+    core_cmd_grp = module("astrbot.core.star.filter.command_group")
+    if not hasattr(core_cmd_grp, "CommandGroupFilter"):
+        core_cmd_grp.CommandGroupFilter = type("CommandGroupFilter", (), {})
+    core_regex = module("astrbot.core.star.filter.regex")
+    if not hasattr(core_regex, "RegexFilter"):
+        core_regex.RegexFilter = type("RegexFilter", (), {})
+    api.agents = agents
     api.web = web
     api.message_components = components
     core.agent = agent
+    core.utils = utils
+    core.star = core_star
+    utils.astrbot_path = astrbot_path_mod
+    utils.session_lock = session_lock_mod
+    core_star.filter = core_filter
+    core_filter.command = core_cmd
+    core_filter.command_group = core_cmd_grp
+    core_filter.regex = core_regex
+    agent.handoff = handoff
+    agent.tool = agent_tool
     agent.message = message
     astrbot.api = api
     astrbot.core = core

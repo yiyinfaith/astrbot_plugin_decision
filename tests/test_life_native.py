@@ -34,10 +34,10 @@ pytest.importorskip("astrbot.api.event")
 
 from astrbot.api.event import MessageChain
 from astrbot.api.message_components import Image
+from astrbot.api.platform import MessageSession
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.config.default import DEFAULT_CONFIG
-from astrbot.core.cron.events import CronMessageEvent
-from astrbot.core.platform.message_session import MessageSession
+from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.provider.entities import LLMResponse, ProviderMeta
 from astrbot.core.provider.provider import Provider
@@ -98,9 +98,20 @@ class StubProvider(Provider):
 
 
 @pytest.fixture
-def native(tmp_path, monkeypatch):
+def native(tmp_path, monkeypatch, request):
+    from astrbot.core.agent_service import AgentService
+    from astrbot.core.astr_agent_runtime.runtime import AstrAgentRuntime
+    from astrbot.core.star.star import star_map
+    from astrbot.core.star.star_handler import (
+        EventType,
+        StarHandlerMetadata,
+        star_handlers_registry,
+    )
+    from decision.life_agent import apply_wakeup_metadata
+
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent.retrieve_knowledge_base", AsyncMock(return_value=None)
+        "astrbot.core.astr_agent_runtime.main_agent.knowledge_base.apply_knowledge_base",
+        AsyncMock(return_value=None),
     )
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     cfg["timezone"] = "Asia/Shanghai"
@@ -115,28 +126,74 @@ def native(tmp_path, monkeypatch):
     ctx.get_platform_inst.return_value = SimpleNamespace(
         meta=lambda: PlatformMetadata("aiocqhttp", "test", "qq", support_proactive_message=False)
     )
-    conv = SimpleNamespace(cid="conversation", history="[]", persona_id="alice", token_usage=0)
+    class _Conv:
+        cid = "conversation"
+        umo = UMO
+        platform_id = "aiocqhttp"
+        user_id = "1"
+        history = "[]"
+        persona_id = "alice"
+        title = ""
+        token_usage = 0
+        revision = 0
+
+        @property
+        def content(self):
+            if isinstance(self.history, str):
+                return json.loads(self.history) if self.history else []
+            return list(self.history or [])
+
+    conv = _Conv()
+
+    async def _update_conversation(umo, cid, history=None, **kwargs):
+        if history is not None:
+            conv.history = (
+                history if isinstance(history, str) else json.dumps(history, ensure_ascii=False)
+            )
+            conv.revision += 1
+        if "persona_id" in kwargs:
+            conv.persona_id = kwargs["persona_id"]
+
+    update_mock = AsyncMock(side_effect=_update_conversation)
+    conv_store = SimpleNamespace(
+        get_metadata=AsyncMock(return_value=conv),
+        read_for_execution=AsyncMock(
+            return_value=(conv, SimpleNamespace(conversation=conv, events=[]))
+        ),
+    )
     ctx.conversation_manager = SimpleNamespace(
         get_curr_conversation_id=AsyncMock(return_value=conv.cid),
         get_conversation=AsyncMock(return_value=conv),
-        update_conversation=AsyncMock(),
+        update_conversation=update_mock,
+        to_legacy_conversation=lambda c: c,
+        db=SimpleNamespace(conversation_store=conv_store),
     )
+    ctx.conversations = ctx.conversation_manager
     ctx.persona_manager = SimpleNamespace(
         resolve_selected_persona=AsyncMock(
             return_value=(
                 "alice",
                 {"name": "alice", "prompt": "PERSONA_CURRENT_ALICE", "tools": None, "skills": []},
-                None,
                 False,
             )
         )
     )
-    ctx.subagent_orchestrator = None
+    agent_runtime = AstrAgentRuntime(
+        ctx,
+        agent_configs=SimpleNamespace(list=AsyncMock(return_value=[])),
+        subagents=SimpleNamespace(
+            store=SimpleNamespace(find_native_conversation=lambda _u, _s: None)
+        ),
+    )
+    ctx.agent = AgentService(ctx, {"astrbot": agent_runtime})
     ctx._star_manager = SimpleNamespace(context=ctx)
     ctx.get_using_tts_provider.return_value = None
     ctx.send_message = AsyncMock(return_value=True)
     ctx.get_all_stars.return_value = []
-    ctx.get_llm_tool_manager.return_value = SimpleNamespace(get_full_tool_set=lambda: ToolSet())
+    ctx.get_llm_tool_manager.return_value = SimpleNamespace(
+        get_full_tool_set=lambda: ToolSet(),
+        get_registered_tools=lambda: [],
+    )
     provider = StubProvider()
     ctx.get_using_provider.return_value = provider
     if hasattr(ctx, "get_using_provider_async"):
@@ -191,8 +248,50 @@ def native(tmp_path, monkeypatch):
     # call dispatch_life_agent directly stand in for that step.
     runtime._delivery_persona_ids[UMO] = "alice"
     owner._get_life_runtime = AsyncMock(return_value=runtime)
-    event = CronMessageEvent(
-        context=ctx, session=MessageSession.from_str(UMO), message="hello", extras={}
+
+    async def _wakeup_hook(ev):
+        apply_wakeup_metadata(runtime, ev)
+
+    meta = StarHandlerMetadata(
+        event_type=EventType.OnWaitingLLMRequestEvent,
+        handler_full_name="test_life_native.life_prepare_wakeup",
+        handler_name="life_prepare_wakeup",
+        handler_module_path="tests.test_life_native",
+        handler=_wakeup_hook,
+        event_filters=[],
+    )
+    prev_star = star_map.get("tests.test_life_native")
+    star_map["tests.test_life_native"] = SimpleNamespace(
+        name="astrbot_plugin_decision",
+        plugin_id="astrbot_plugin_decision",
+        display_name="Decision",
+        activated=True,
+        reserved=False,
+    )
+    star_handlers_registry.append(meta)
+
+    def _cleanup_hook():
+        if meta in star_handlers_registry:
+            star_handlers_registry.remove(meta)
+        handlers_map_list = star_handlers_registry.star_handlers_map.get(
+            meta.handler_full_name
+        )
+        if handlers_map_list is meta:
+            star_handlers_registry.star_handlers_map.pop(meta.handler_full_name, None)
+        if prev_star is None:
+            star_map.pop("tests.test_life_native", None)
+        else:
+            star_map["tests.test_life_native"] = prev_star
+
+    request.addfinalizer(_cleanup_hook)
+
+    event = AgentWakeupEvent(
+        context=ctx,
+        session=MessageSession.from_str(UMO),
+        platform_meta=PlatformMetadata("aiocqhttp", "test", "qq"),
+        prompt="hello",
+        source="plugin",
+        source_id="test",
     )
     return SimpleNamespace(
         runtime=runtime,
@@ -430,12 +529,9 @@ async def test_native_cron_public_api_and_ledger_recovery_do_not_duplicate(nativ
 async def test_persona_uses_framework_final_selection(native):
     value = await CurrentPersonaResolver(native.context).resolve(UMO)
     assert value == native.persona
-    assert (
-        native.context.persona_manager.resolve_selected_persona.call_args.kwargs[
-            "conversation_persona_id"
-        ]
-        == "alice"
-    )
+    kwargs = native.context.persona_manager.resolve_selected_persona.call_args.kwargs
+    assert kwargs["umo"] == UMO
+    assert kwargs["platform_name"] == "aiocqhttp"
 
 
 @pytest.mark.asyncio
@@ -569,7 +665,9 @@ async def test_partial_delivery_counts_once_and_saves_history(native):
     native.context.send_message.side_effect = [True, RuntimeError("platform dropped")]
     assert await dispatch_life_agent(native.runtime, UMO, "internal", 0, "alice", "share")
     assert native.runtime.storage.sessions[UMO].sent_count == 1
-    native.context.conversation_manager.update_conversation.assert_awaited_once()
+    assert native.context.conversation_manager.update_conversation.await_count >= 1
+    conv = await native.context.conversation_manager.get_conversation(UMO, "conversation")
+    assert len(json.loads(conv.history)) >= 1
 
 
 @pytest.mark.asyncio
@@ -578,7 +676,8 @@ async def test_unsent_platform_failure_no_quota_or_history(native):
     with pytest.raises(RuntimeError):
         await dispatch_life_agent(native.runtime, UMO, "internal", 0, "alice", "share")
     assert native.runtime.storage.sessions[UMO].sent_count == 0
-    native.context.conversation_manager.update_conversation.assert_not_awaited()
+    conv = await native.context.conversation_manager.get_conversation(UMO, "conversation")
+    assert json.loads(conv.history) == []
 
 
 @pytest.mark.asyncio
@@ -586,7 +685,6 @@ async def test_persona_change_prevents_sending(native):
     native.context.persona_manager.resolve_selected_persona.return_value = (
         "bob",
         {"prompt": "BOB", "tools": None, "skills": []},
-        None,
         False,
     )
     assert not await dispatch_life_agent(native.runtime, UMO, "internal", 0, "alice", "share")
@@ -598,6 +696,9 @@ async def test_native_fallback_preserves_persona(native):
     primary = StubProvider(fail=True)
     primary.provider_config["id"] = "primary"
     native.context.get_using_provider.return_value = primary
+    native.cfg.setdefault("agent", {}).setdefault("config", {}).setdefault("model", {})[
+        "fallback_provider_ids"
+    ] = ["backup"]
     native.cfg["provider_settings"]["fallback_chat_models"] = ["backup"]
     native.context.get_provider_by_id.side_effect = lambda ident: (
         native.provider if ident == "backup" else None
@@ -747,7 +848,8 @@ async def test_real_native_photo_tool_loop_preserves_final_reply(native):
         handler=photo,
     )
     native.context.get_llm_tool_manager.return_value = SimpleNamespace(
-        get_full_tool_set=lambda: ToolSet(tools=[tool])
+        get_full_tool_set=lambda: ToolSet(tools=[tool]),
+        get_registered_tools=lambda: [tool],
     )
     assert await dispatch_life_agent(native.runtime, UMO, "internal", 0, "alice", "share")
     assert len(provider.requests) == 2
@@ -781,13 +883,15 @@ async def test_group_chatter_does_not_reset_unanswered(native):
     )
     state = native.runtime.policy.ensure_state(umo, "alice", native.plan, native.runtime._now())
     state.unanswered_count = 2
-    event = CronMessageEvent(
+    event = AgentWakeupEvent(
         context=native.context,
         session=MessageSession.from_str(umo),
-        message="human chat",
-        sender_id="bot",
-        message_type=MessageType.GROUP_MESSAGE,
+        platform_meta=PlatformMetadata("aiocqhttp", "test", "qq"),
+        prompt="human chat",
+        source="plugin",
+        source_id="test",
     )
+    event.message_obj.type = MessageType.GROUP_MESSAGE
     event.message_obj.sender.user_id = "human"
     await native.runtime.record_incoming(event)
     assert state.unanswered_count == 2
@@ -799,12 +903,9 @@ async def test_group_chatter_does_not_reset_unanswered(native):
 
 @pytest.mark.asyncio
 async def test_native_send_tool_is_counted_without_patching_shared_context(native):
-    try:
-        from astrbot.core.astr_main_agent_resources import SEND_MESSAGE_TO_USER_TOOL
-    except ImportError:
-        from astrbot.core.tools.message_tools import SendMessageToUserTool
+    from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
 
-        SEND_MESSAGE_TO_USER_TOOL = SendMessageToUserTool()
+    SEND_MESSAGE_TO_USER_TOOL = SendMessageToUserTool()
 
     class SenderProvider(StubProvider):
         async def text_chat(self, **kwargs):
@@ -825,7 +926,8 @@ async def test_native_send_tool_is_counted_without_patching_shared_context(nativ
     native.context.get_using_provider.return_value = provider
     original_send = native.context.send_message
     native.context.get_llm_tool_manager.return_value = SimpleNamespace(
-        get_full_tool_set=lambda: ToolSet(tools=[SEND_MESSAGE_TO_USER_TOOL])
+        get_full_tool_set=lambda: ToolSet(tools=[SEND_MESSAGE_TO_USER_TOOL]),
+        get_registered_tools=lambda: [SEND_MESSAGE_TO_USER_TOOL],
     )
     assert await dispatch_life_agent(native.runtime, UMO, "internal", 0, "alice", "share")
     assert native.context.send_message is original_send
@@ -1048,7 +1150,8 @@ async def test_media_sent_then_new_message_does_not_save_unsent_final_text(nativ
         handler=photo,
     )
     native.context.get_llm_tool_manager.return_value = SimpleNamespace(
-        get_full_tool_set=lambda: ToolSet(tools=[tool])
+        get_full_tool_set=lambda: ToolSet(tools=[tool]),
+        get_registered_tools=lambda: [tool],
     )
     assert await dispatch_life_agent(native.runtime, UMO, "internal", 0, "alice", "share")
     native.context.send_message.assert_awaited_once()

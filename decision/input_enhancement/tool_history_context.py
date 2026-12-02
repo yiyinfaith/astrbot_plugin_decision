@@ -29,6 +29,10 @@ class ToolHistoryContextModule:
     _internal_stage_cls: type | None = None
     _original_save_to_history: Any = None
     _save_history_wrapper: Any = None
+    _history_mod: Any = None
+    _session_mod: Any = None
+    _original_save_agent_history: Any = None
+    _save_agent_history_wrapper: Any = None
     _active_module: ToolHistoryContextModule | None = None
 
     def __init__(self, logger: Any, applies: Callable[[Any], bool] | None = None):
@@ -43,57 +47,98 @@ class ToolHistoryContextModule:
         if self._installed and module_cls._active_module is self:
             return True
 
+        installed_any = False
+
+        # AstrBot v4.30+ persists turns via save_agent_history in astr_agent_runtime.
+        history_mod, session_mod = load_agent_history_modules()
+        if history_mod is not None:
+            orig_save = getattr(history_mod, "save_agent_history", None)
+            if callable(orig_save):
+                if (
+                    module_cls._history_mod is not None
+                    and module_cls._history_mod is not history_mod
+                ):
+                    module_cls.restore_patch()
+                if module_cls._original_save_agent_history is None:
+                    module_cls._history_mod = history_mod
+                    module_cls._session_mod = session_mod
+                    module_cls._original_save_agent_history = orig_save
+                    original_fn = orig_save
+
+                    async def decision_save_agent_history(*args: Any, **kwargs: Any) -> Any:
+                        active_module = module_cls._active_module
+                        if not is_wrapper_active(decision_save_agent_history):
+                            active_module = None
+                        if active_module is not None and active_module.applies_to_call(args, kwargs):
+                            try:
+                                args, kwargs = active_module.optimize_save_history_call(
+                                    original_fn,
+                                    args,
+                                    kwargs,
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                active_module._log(
+                                    "warning",
+                                    "Decision Engine 清理保存工具调用历史上下文失败: %s",
+                                    exc,
+                                )
+                        return await original_fn(*args, **kwargs)
+
+                    decision_save_agent_history._decision_tool_history_context_patch = True
+                    mark_wrapper_active(decision_save_agent_history, original_fn)
+                    module_cls._save_agent_history_wrapper = decision_save_agent_history
+                    history_mod.save_agent_history = decision_save_agent_history
+                    if session_mod is not None and same_callable(
+                        getattr(session_mod, "save_agent_history", None), original_fn
+                    ):
+                        session_mod.save_agent_history = decision_save_agent_history
+                installed_any = True
+
+        # Legacy AstrBot (< v4.30) fallback.
         internal_stage_cls = load_internal_stage_cls()
-        if internal_stage_cls is None:
+        original = getattr(internal_stage_cls, "_save_to_history", None) if internal_stage_cls else None
+        if internal_stage_cls is not None and callable(original):
+            if (
+                module_cls._internal_stage_cls is not None
+                and module_cls._internal_stage_cls is not internal_stage_cls
+            ):
+                module_cls.restore_patch()
+
+            if module_cls._original_save_to_history is None:
+                module_cls._internal_stage_cls = internal_stage_cls
+                module_cls._original_save_to_history = original
+                original_save_to_history = original
+
+                async def decision_save_to_history(*args: Any, **kwargs: Any) -> Any:
+                    active_module = module_cls._active_module
+                    if not is_wrapper_active(decision_save_to_history):
+                        active_module = None
+                    if active_module is not None and active_module.applies_to_call(args, kwargs):
+                        try:
+                            args, kwargs = active_module.optimize_save_history_call(
+                                original_save_to_history,
+                                args,
+                                kwargs,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            active_module._log(
+                                "warning",
+                                "Decision Engine 清理保存工具调用历史上下文失败: %s",
+                                exc,
+                            )
+                    return await original_save_to_history(*args, **kwargs)
+
+                decision_save_to_history._decision_tool_history_context_patch = True
+                mark_wrapper_active(decision_save_to_history, original_save_to_history)
+                module_cls._save_history_wrapper = decision_save_to_history
+                internal_stage_cls._save_to_history = decision_save_to_history
+            installed_any = True
+
+        if not installed_any:
             if not self._missing_stage_warned:
                 self._log("warning", "Decision Engine 未找到历史保存入口，跳过优化工具调用历史上下文。")
                 self._missing_stage_warned = True
             return False
-
-        original = getattr(internal_stage_cls, "_save_to_history", None)
-        if not callable(original):
-            if not self._missing_method_warned:
-                self._log(
-                    "warning",
-                    "Decision Engine 未找到 _save_to_history，跳过优化工具调用历史上下文。",
-                )
-                self._missing_method_warned = True
-            return False
-
-        if (
-            module_cls._internal_stage_cls is not None
-            and module_cls._internal_stage_cls is not internal_stage_cls
-        ):
-            module_cls.restore_patch()
-
-        if module_cls._original_save_to_history is None:
-            module_cls._internal_stage_cls = internal_stage_cls
-            module_cls._original_save_to_history = original
-            original_save_to_history = original
-
-            async def decision_save_to_history(*args: Any, **kwargs: Any) -> Any:
-                active_module = module_cls._active_module
-                if not is_wrapper_active(decision_save_to_history):
-                    active_module = None
-                if active_module is not None and active_module.applies_to_call(args, kwargs):
-                    try:
-                        args, kwargs = active_module.optimize_save_history_call(
-                            original_save_to_history,
-                            args,
-                            kwargs,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        active_module._log(
-                            "warning",
-                            "Decision Engine 清理保存工具调用历史上下文失败: %s",
-                            exc,
-                        )
-                return await original_save_to_history(*args, **kwargs)
-
-            decision_save_to_history._decision_tool_history_context_patch = True
-            mark_wrapper_active(decision_save_to_history, original_save_to_history)
-            module_cls._save_history_wrapper = decision_save_to_history
-            internal_stage_cls._save_to_history = decision_save_to_history
 
         module_cls._active_module = self
         self._installed = True
@@ -107,6 +152,24 @@ class ToolHistoryContextModule:
 
     @classmethod
     def restore_patch(cls) -> None:
+        mark_wrapper_inactive(cls._save_agent_history_wrapper)
+        if cls._history_mod is not None and cls._original_save_agent_history is not None:
+            current_fn = getattr(cls._history_mod, "save_agent_history", None)
+            if same_callable(current_fn, cls._save_agent_history_wrapper):
+                cls._history_mod.save_agent_history = unwrap_inactive_wrapper(
+                    cls._original_save_agent_history
+                )
+        if cls._session_mod is not None and cls._original_save_agent_history is not None:
+            current_sess = getattr(cls._session_mod, "save_agent_history", None)
+            if same_callable(current_sess, cls._save_agent_history_wrapper):
+                cls._session_mod.save_agent_history = unwrap_inactive_wrapper(
+                    cls._original_save_agent_history
+                )
+        cls._history_mod = None
+        cls._session_mod = None
+        cls._original_save_agent_history = None
+        cls._save_agent_history_wrapper = None
+
         mark_wrapper_inactive(cls._save_history_wrapper)
         if cls._internal_stage_cls is not None and cls._original_save_to_history is not None:
             current = getattr(cls._internal_stage_cls, "_save_to_history", None)
@@ -120,9 +183,17 @@ class ToolHistoryContextModule:
         cls._active_module = None
 
     def applies_to_call(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
-        """Honour the session scope; ``_save_to_history(self, event, ...)``."""
+        """Honour the session scope across both legacy and v4.30+ save hooks."""
 
-        event = kwargs.get("event", args[1] if len(args) > 1 else None)
+        event = kwargs.get("event")
+        if (
+            event is None
+            and len(args) > 1
+            and not isinstance(args[1], (list, tuple, dict, str, bytes))
+        ):
+            event = args[1]
+        if event is None:
+            event = current_message_event_for_scope()
         if event is None or self._applies is None:
             return True
         try:
@@ -584,5 +655,26 @@ def load_internal_stage_cls() -> type | None:
         )
 
         return InternalAgentSubStage
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def load_agent_history_modules() -> tuple[Any | None, Any | None]:
+    try:
+        from astrbot.core.astr_agent_runtime import history as history_mod
+    except Exception:  # noqa: BLE001
+        return None, None
+    try:
+        from astrbot.core.astr_agent_runtime import session as session_mod
+    except Exception:  # noqa: BLE001
+        session_mod = None
+    return history_mod, session_mod
+
+
+def current_message_event_for_scope() -> Any:
+    try:
+        from astrbot.core.platform.astr_message_event import current_message_event
+
+        return current_message_event.get()
     except Exception:  # noqa: BLE001
         return None

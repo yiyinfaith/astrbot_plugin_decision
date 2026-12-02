@@ -35,6 +35,7 @@ class RoutingOutcome:
     # compatibility for integrations that used RoutingOutcome directly.
     selected_skills: list[Any] = field(default_factory=list)
     recommended_skills: list[str] = field(default_factory=list)
+    selected_subagents: list[Any] = field(default_factory=list)
 
 
 def choose_tools(
@@ -60,6 +61,7 @@ def choose_tools(
     question_to_skill: Mapping[str, str] | None = None,
     filter_skills: bool = True,
     filter_handoffs: bool = False,
+    subagents: Sequence[Any] | None = None,
 ) -> RoutingOutcome:
     """Route Tools, MCP tools, Skills and handoffs using independent switches.
 
@@ -72,6 +74,7 @@ def choose_tools(
 
     final: list[Any] = []
     selected_skills: list[Any] = []
+    selected_subagents: list[Any] = []
     handoffs: list[Any] = []
     recommended_tools: list[str] = []
     recommended_mcp: list[str] = []
@@ -134,10 +137,12 @@ def choose_tools(
                 keep = True
             if keep:
                 final.append(tool)
+                selected_subagents.append(tool)
             if selected_by_decision or (
                 name in always_keep_handoffs and name in always_keep_handoffs_recommend
             ):
-                recommended_subagents.append(name)
+                if name not in recommended_subagents:
+                    recommended_subagents.append(name)
             continue
         if is_mcp_tool(tool):
             keep = name in always_keep_mcp
@@ -181,6 +186,27 @@ def choose_tools(
         if selected_by_decision or (name in always_keep_skills and name in always_keep_skills_recommend):
             recommended_skills.append(name)
 
+    seen_subagents = {str(getattr(item, "name", "")) for item in handoffs}
+    for agent in subagents or ():
+        name = str(getattr(agent, "name", ""))
+        if not name or name in seen_subagents or not tool_is_active(agent):
+            continue
+        seen_subagents.add(name)
+        handoffs.append(agent)
+        keep = name in always_keep_handoffs
+        selected_by_decision = selected(handoff_questions.get(name, ()))
+        if not keep and filter_handoffs:
+            keep = selected_by_decision
+        elif not keep:
+            keep = True
+        if keep:
+            selected_subagents.append(agent)
+        if selected_by_decision or (
+            name in always_keep_handoffs and name in always_keep_handoffs_recommend
+        ):
+            if name not in recommended_subagents:
+                recommended_subagents.append(name)
+
     if (
         decision_tool is not None
         and DECISION_TOOL_NAME in always_keep
@@ -201,6 +227,7 @@ def choose_tools(
         recommended_mcp=recommended_mcp,
         recommended_skills=recommended_skills,
         recommended_subagents=recommended_subagents,
+        selected_subagents=selected_subagents,
     )
 
 

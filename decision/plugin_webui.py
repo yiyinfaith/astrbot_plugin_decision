@@ -98,7 +98,8 @@ class WebUIMixin:
 
         allowed_mm = self._mm_allowed_tool_names(self._multimodal_settings())
         mm_tool_names = all_tool_names()
-        for tool in [*self._manager_tool_objects(), *self._subagent_tool_objects()]:
+        all_subagents = await self._all_subagent_objects()
+        for tool in [*self._manager_tool_objects(), *all_subagents]:
             name = str(getattr(tool, "name", ""))
             if not name or name in seen_names:
                 continue
@@ -308,7 +309,9 @@ class WebUIMixin:
         from astrbot.api.web import json_response, request
 
         query = str((request.query or {}).get("search", "") or "").strip().casefold()
-        manager = getattr(self.context, "conversation_manager", None)
+        manager = getattr(self.context, "conversations", None) or getattr(
+            self.context, "conversation_manager", None
+        )
         getter = getattr(manager, "get_conversations", None)
         conversations = []
         if callable(getter):
@@ -317,6 +320,9 @@ class WebUIMixin:
             except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
                 logger.debug("Decision Engine could not list conversations: %s", _safe_error(exc))
         persona_names = {row["id"]: row["name"] for row in await self._persona_options()}
+        resolver = getattr(
+            getattr(self.context, "persona_manager", None), "resolve_selected_persona", None
+        )
         sessions: list[dict[str, str]] = []
         seen: set[str] = set()
         for conversation in conversations or []:
@@ -328,6 +334,13 @@ class WebUIMixin:
             title = str(getattr(conversation, "title", "") or "").strip()
             platform, _, remainder = umo.partition(":")
             message_type, _, _ = remainder.partition(":")
+            if not persona_id and callable(resolver):
+                try:
+                    resolved = await resolver(umo=umo, platform_name=platform)
+                    if isinstance(resolved, tuple) and resolved[0]:
+                        persona_id = str(resolved[0]).strip()
+                except Exception:
+                    pass
             row = {
                 "umo": umo,
                 "title": title,
@@ -542,7 +555,7 @@ class WebUIMixin:
             if not persona_id:
                 # Legacy callers selected a conversation; resolve its persona.
                 umo = validate_umo(str(payload.get("umo", "")))
-                from astrbot.core.platform.message_session import MessageSession
+                from astrbot.api.platform import MessageSession
 
                 MessageSession.from_str(umo)
                 persona_id = (await runtime.personas.resolve(umo)).id
@@ -701,12 +714,19 @@ class WebUIMixin:
             for item in (self._setting("always_keep_recommend_subagents", []) or [])
             if str(item) in always_keep_subagents
         ]
-        always_keep_mcp = [str(item) for item in (self._setting("always_keep_mcp", []) or [])]
-        always_keep_recommend_mcp = [
-            str(item)
-            for item in (self._setting("always_keep_recommend_mcp", []) or [])
-            if str(item) in always_keep_mcp
+        mcp_tools = [
+            tool for tool in self._manager_tool_objects() if is_mcp_tool(tool)
         ]
+        always_keep_mcp = sorted(
+            self._resolve_mcp_keep_names(self._setting("always_keep_mcp", []), mcp_tools)
+        )
+        always_keep_recommend_mcp = sorted(
+            item
+            for item in self._resolve_mcp_keep_names(
+                self._setting("always_keep_recommend_mcp", []), mcp_tools
+            )
+            if item in always_keep_mcp
+        )
         always_keep_skills = [str(item) for item in (self._setting("always_keep_skills", []) or [])]
         always_keep_recommend_skills = [
             str(item)
@@ -1019,21 +1039,24 @@ class WebUIMixin:
                 if item.strip() in cleaned and item.strip() in available
             )
         )[:500]
-        available_mcp = {
-            str(getattr(tool, "name", ""))
+        all_mcp_tools = [
+            tool
             for tool in self._manager_tool_objects()
             if getattr(tool, "name", None) and is_mcp_tool(tool)
-        }
+        ]
+        available_mcp = {str(getattr(tool, "name", "")) for tool in all_mcp_tools}
+        resolved_mcp_values = self._resolve_mcp_keep_names(mcp_values, all_mcp_tools)
         cleaned_mcp = list(
             dict.fromkeys(
                 item.strip()
-                for item in mcp_values
+                for item in resolved_mcp_values
                 if item.strip() and item.strip() in available_mcp
             )
         )[:500]
+        resolved_mcp_rec = self._resolve_mcp_keep_names(mcp_recommendation_values, all_mcp_tools)
         cleaned_recommend_mcp = list(
             dict.fromkeys(
-                item.strip() for item in mcp_recommendation_values if item.strip() in cleaned_mcp
+                item.strip() for item in resolved_mcp_rec if item.strip() in cleaned_mcp
             )
         )[:500]
         available_skills = {
@@ -1056,7 +1079,7 @@ class WebUIMixin:
             )
         )[:500]
         available_subagents = {
-            str(getattr(tool, "name", "")) for tool in self._subagent_tool_objects()
+            str(getattr(tool, "name", "")) for tool in await self._all_subagent_objects()
         }
         cleaned_subagents = list(
             dict.fromkeys(

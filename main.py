@@ -924,7 +924,7 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
         action = parts[1].strip().lower() if len(parts) > 1 else "status"
         if action == "status":
             tools = self._manager_tool_objects()
-            handoffs = sum(isinstance(item, HandoffTool) for item in tools)
+            handoffs = len(await self._all_subagent_objects())
             output = (
                 f"Tool/MCP/Skill/SubAgent decision: {'enabled' if self._bool('tools_subagents_decision_enabled', True) else 'disabled'}\n"
                 f"proactive_reply={self._bool('proactive_reply_enabled', False)}\n"
@@ -1091,6 +1091,12 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
                 await runtime.mark_agent_active(event, None)
                 event.set_extra("decision_life_counted", True)
             await runtime.inject_cached_state(event, req)
+
+    @getattr(filter, "on_waiting_llm_request", lambda **kw: lambda fn: fn)(priority=150)
+    async def life_prepare_wakeup(self, event: AstrMessageEvent):
+        from .decision.life_agent import apply_wakeup_metadata
+
+        apply_wakeup_metadata(self._life_runtime, event)
 
     @getattr(filter, "on_waiting_llm_request", lambda **kw: lambda fn: fn)(priority=130)
     async def life_waiting_request(self, event: AstrMessageEvent):

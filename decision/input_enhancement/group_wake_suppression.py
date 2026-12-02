@@ -340,7 +340,7 @@ def get_group_id(event: Any) -> str | None:
 def is_group_message(event: Any) -> bool:
     """仅让明确标识为群消息的事件参与群聊唤醒控制。"""
     try:
-        from astrbot.core.platform.message_type import MessageType
+        from astrbot.api.platform import MessageType
 
         getter = getattr(event, "get_message_type", None)
         if not callable(getter):
@@ -362,7 +362,7 @@ def get_message_components(event: Any) -> list[Any]:
 
 def load_message_component_types() -> tuple[type, type, type] | None:
     try:
-        from astrbot.core.message.components import At, AtAll, Reply
+        from astrbot.api.message_components import At, AtAll, Reply
 
         return At, AtAll, Reply
     except Exception:

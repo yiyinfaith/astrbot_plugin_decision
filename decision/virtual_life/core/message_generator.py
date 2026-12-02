@@ -5,11 +5,7 @@ import re
 from datetime import datetime
 
 from astrbot.api import logger
-from astrbot.core.agent.message import (
-    AssistantMessageSegment,
-    TextPart,
-    UserMessageSegment,
-)
+from astrbot.api.agents import AssistantMessageSegment, TextPart, UserMessageSegment
 
 from .persona import PersonaContext
 
@@ -122,7 +118,7 @@ class ProactiveMessageGenerator:
         intent: str,
         assistant_text: str,
     ) -> bool:
-        manager = self.context.conversation_manager
+        manager = getattr(self.context, "conversations", None) or self.context.conversation_manager
         try:
             conversation_id = await manager.get_curr_conversation_id(umo)
             if not conversation_id:
@@ -160,10 +156,11 @@ class ProactiveMessageGenerator:
         if count <= 0:
             return "无"
         try:
-            conversation_id = await self.context.conversation_manager.get_curr_conversation_id(umo)
+            conv_mgr = getattr(self.context, "conversations", None) or self.context.conversation_manager
+            conversation_id = await conv_mgr.get_curr_conversation_id(umo)
             if not conversation_id:
                 return "无"
-            conversation = await self.context.conversation_manager.get_conversation(
+            conversation = await conv_mgr.get_conversation(
                 umo, conversation_id
             )
             raw = getattr(conversation, "history", "[]")

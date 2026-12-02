@@ -6,6 +6,12 @@ from __future__ import annotations
 from .input_enhancement.group_wake_suppression import WAKE_SUPPRESSED_EXTRA
 from .plugin_shared import *
 from .plugin_shared import _ON_DECORATING_RESULT, _safe_error  # noqa: F401
+from .subagents import (
+    extract_subagents_from_prompt,
+    filter_subagents_prompt,
+    list_configured_subagents,
+    merge_subagent_candidates,
+)
 
 
 
@@ -79,11 +85,14 @@ class RoutingMixin:
 
     @staticmethod
     def _is_builtin_tool(tool: Any) -> bool:
-        """Return whether a tool belongs to AstrBot's reserved builtin stars."""
+        """Return whether a tool belongs to AstrBot's reserved builtin stars or runtime."""
 
         module_path = str(getattr(tool, "handler_module_path", "") or "").strip()
-        return module_path == "astrbot.builtin_stars" or module_path.startswith(
-            "astrbot.builtin_stars."
+        return (
+            module_path == "astrbot.builtin_stars"
+            or module_path.startswith("astrbot.builtin_stars.")
+            or module_path == "astrbot.core.astr_agent_runtime"
+            or module_path.startswith("astrbot.core.astr_agent_runtime.")
         )
 
     def _manager_tool_objects(self) -> list[Any]:
@@ -129,6 +138,48 @@ class RoutingMixin:
                 result.append(tool)
         return result
 
+    async def _all_subagent_objects(self) -> list[Any]:
+        """Return both legacy HandoffTools and v4.30+ configured SubAgents."""
+
+        configured = await list_configured_subagents(self.context)
+        return merge_subagent_candidates(self._subagent_tool_objects(), configured)
+
+    @staticmethod
+    def _resolve_mcp_keep_names(configured_names: Any, mcp_tools: Sequence[Any]) -> set[str]:
+        """Map saved MCP tool names to current ``mcp__<server>__<tool>`` names."""
+
+        raw = {
+            str(name).strip()
+            for name in (configured_names or [])
+            if str(name).strip()
+        }
+        if not raw or not mcp_tools:
+            return raw
+        current_names = {
+            str(getattr(tool, "name", "")).strip()
+            for tool in mcp_tools
+            if str(getattr(tool, "name", "")).strip()
+        }
+        resolved: set[str] = set()
+        for entry in raw:
+            if entry in current_names:
+                resolved.add(entry)
+                continue
+            if entry.startswith("mcp__"):
+                resolved.add(entry)
+                continue
+            matched = [
+                str(getattr(tool, "name", "")).strip()
+                for tool in mcp_tools
+                if str(getattr(getattr(tool, "mcp_tool", None), "name", "") or "").strip() == entry
+                or str(getattr(tool, "name", "")).strip().endswith(f"__{entry}")
+            ]
+            if matched:
+                resolved.update(name for name in matched if name)
+            else:
+                resolved.add(entry)
+        return resolved
+
     def _skill_objects(self) -> list[Any]:
         """Return AstrBot's installed SkillInfo entries when available.
 
@@ -143,8 +194,14 @@ class RoutingMixin:
             context_config = self.context.get_config()
             if not isinstance(context_config, Mapping):
                 context_config = {}
-            runtime = str(context_config.get("computer_use_runtime", "local") or "local")
-            values = SkillManager().list_skills(active_only=False, runtime=runtime)
+            provider_settings = context_config.get("provider_settings")
+            runtime = (
+                provider_settings.get("computer_use_runtime")
+                if isinstance(provider_settings, Mapping)
+                else None
+            ) or context_config.get("computer_use_runtime", "local")
+            runtime_str = str(runtime or "local")
+            values = SkillManager().list_skills(active_only=False, runtime=runtime_str)
             return list(values or [])
         except (
             ImportError,
@@ -195,10 +252,10 @@ class RoutingMixin:
                             or module_path
                         )
             if is_mcp_tool(tool):
-                mcp_server = str(getattr(tool, "mcp_server_name", "") or "").strip()
+                mcp_server = mcp_server_from_tool(tool)
                 return f"MCP · {mcp_server}" if mcp_server else "MCP"
             return module_path
-        mcp_server = str(getattr(tool, "mcp_server_name", "") or "").strip()
+        mcp_server = mcp_server_from_tool(tool)
         if mcp_server:
             # A plugin-provided MCP tool may expose no handler module. Keep its
             # server identity as a standalone MCP source rather than guessing a
@@ -459,11 +516,16 @@ class RoutingMixin:
             for tool in outcome.selected
             if getattr(tool, "name", None) and not is_handoff_tool(tool)
         ]
-        selected_subagents = [
-            str(getattr(tool, "name", ""))
-            for tool in outcome.selected
-            if getattr(tool, "name", None) and is_handoff_tool(tool)
-        ]
+        selected_subagents = list(
+            dict.fromkeys(
+                str(getattr(tool, "name", ""))
+                for tool in (
+                    getattr(outcome, "selected_subagents", None)
+                    or [tool for tool in outcome.selected if is_handoff_tool(tool)]
+                )
+                if getattr(tool, "name", None)
+            )
+        )
         selected_mcp = [
             str(getattr(tool, "name", ""))
             for tool in outcome.selected
@@ -496,6 +558,15 @@ class RoutingMixin:
         req.system_prompt = filter_skills_prompt(
             str(getattr(req, "system_prompt", "") or ""),
             [str(getattr(skill, "name", "")) for skill in selected_skills],
+        )
+
+    @staticmethod
+    def _apply_subagent_visibility(req: ProviderRequest, selected_subagents: list[Any]) -> None:
+        """Filter AstrBot v4.30+ `<agent_configs>` in `<subagent_instructions>`."""
+
+        req.system_prompt = filter_subagents_prompt(
+            str(getattr(req, "system_prompt", "") or ""),
+            [str(getattr(item, "name", "")) for item in selected_subagents],
         )
 
     async def _run_decision_tool(
@@ -912,9 +983,15 @@ class RoutingMixin:
         subagent_decision_enabled = self._bool("subagent_decision_enabled", True)
         original = list(tool_set.tools)
         handoffs = [tool for tool in original if is_handoff_tool(tool) and tool_is_active(tool)]
+        prompt_subagents = [
+            spec
+            for spec in extract_subagents_from_prompt(str(getattr(req, "system_prompt", "") or ""))
+            if tool_is_active(spec)
+        ]
+        all_subagents = merge_subagent_candidates(handoffs, prompt_subagents)
         mcp_tools = [tool for tool in original if is_mcp_tool(tool) and tool_is_active(tool)]
         skills = [skill for skill in self._skill_objects() if tool_is_active(skill)]
-        if not original and not skills:
+        if not original and not skills and not prompt_subagents:
             return
         ordinary = [
             tool
@@ -956,11 +1033,9 @@ class RoutingMixin:
             for name in (self._setting("always_keep_recommend_subagents", []) or [])
             if str(name).strip()
         } & always_keep_subagents
-        always_keep_mcp = {
-            str(name).strip()
-            for name in (self._setting("always_keep_mcp", []) or [])
-            if str(name).strip()
-        }
+        always_keep_mcp = self._resolve_mcp_keep_names(
+            self._setting("always_keep_mcp", []), mcp_tools
+        )
         always_keep_skills = {
             str(name).strip()
             for name in (self._setting("always_keep_skills", []) or [])
@@ -974,26 +1049,27 @@ class RoutingMixin:
         # Before MCP had its own WebUI list, MCP tools were accepted by the
         # ordinary Tool list.  Keep those selections effective until the user
         # next saves the new three-section settings page.
-        configured_tool_keeps = {
-            str(name).strip()
-            for name in (self._setting("always_keep_tools", []) or [])
-            if str(name).strip()
-        }
+        configured_tool_keeps = self._resolve_mcp_keep_names(
+            self._setting("always_keep_tools", []), mcp_tools
+        )
         always_keep_mcp.update(
             name
             for name in configured_tool_keeps
             if any(str(getattr(tool, "name", "")) == name for tool in mcp_tools)
         )
-        always_keep_recommend_mcp = {
-            str(name).strip()
-            for name in (self._setting("always_keep_recommend_mcp", []) or [])
-            if str(name).strip()
-        } & always_keep_mcp
+        always_keep_recommend_mcp = (
+            self._resolve_mcp_keep_names(
+                self._setting("always_keep_recommend_mcp", []), mcp_tools
+            )
+            & always_keep_mcp
+        )
         always_keep_recommend_mcp.update(
             name
-            for name in (self._setting("always_keep_recommend_tools", []) or [])
-            if str(name).strip() in always_keep_mcp
-            and any(str(getattr(tool, "name", "")) == str(name).strip() for tool in mcp_tools)
+            for name in self._resolve_mcp_keep_names(
+                self._setting("always_keep_recommend_tools", []), mcp_tools
+            )
+            if name in always_keep_mcp
+            and any(str(getattr(tool, "name", "")) == name for tool in mcp_tools)
         )
 
         unknown_always_keep = always_keep - {
@@ -1011,7 +1087,7 @@ class RoutingMixin:
         decision_ordinary = ordinary if tool_decision_enabled else []
         decision_mcp = mcp_tools if mcp_decision_enabled else []
         decision_skills = skills if skill_decision_enabled else []
-        decision_handoffs = handoffs if subagent_decision_enabled else []
+        decision_handoffs = all_subagents if subagent_decision_enabled else []
         question_to_tool: dict[str, str] = {}
         question_to_mcp: dict[str, str] = {}
         question_to_skill: dict[str, str] = {}
@@ -1101,6 +1177,7 @@ class RoutingMixin:
                 question_to_skill=question_to_skill,
                 filter_skills=skill_filter_enabled,
                 filter_handoffs=subagent_filter_enabled,
+                subagents=prompt_subagents,
             )
             add_routing_hint(
                 req,
@@ -1112,6 +1189,8 @@ class RoutingMixin:
             )
             if skill_filter_enabled:
                 self._apply_skill_visibility(req, outcome.selected_skills)
+            if subagent_filter_enabled and prompt_subagents:
+                self._apply_subagent_visibility(req, outcome.selected_subagents)
             req.func_tool.tools = outcome.selected
             self._log_routing_outcome(outcome)
             return
@@ -1168,9 +1247,8 @@ class RoutingMixin:
             ]
             manual_recommended_subagents = [
                 str(getattr(tool, "name", ""))
-                for tool in original
+                for tool in all_subagents
                 if getattr(tool, "name", None)
-                and is_handoff_tool(tool)
                 and str(getattr(tool, "name", "")) in always_keep_recommend_subagents
             ]
             manual_recommended_mcp = [
@@ -1230,6 +1308,7 @@ class RoutingMixin:
             question_to_skill=question_to_skill,
             filter_skills=skill_filter_enabled,
             filter_handoffs=subagent_filter_enabled,
+            subagents=prompt_subagents,
         )
         recommended_subagents = outcome.recommended_subagents
         recommended_tools = outcome.recommended_tools
@@ -1244,6 +1323,8 @@ class RoutingMixin:
         )
         if skill_filter_enabled:
             self._apply_skill_visibility(req, outcome.selected_skills)
+        if subagent_filter_enabled and prompt_subagents:
+            self._apply_subagent_visibility(req, outcome.selected_subagents)
         req.func_tool.tools = outcome.selected
         outcome.recommended_subagents = recommended_subagents
         self._log_routing_outcome(outcome)
@@ -1455,8 +1536,9 @@ class RoutingMixin:
                 return
 
             try:
-                cid = await self.context.conversation_manager.get_curr_conversation_id(session)
-                conversation = await self.context.conversation_manager.get_conversation(
+                conv_mgr = getattr(self.context, "conversations", None) or self.context.conversation_manager
+                cid = await conv_mgr.get_curr_conversation_id(session)
+                conversation = await conv_mgr.get_conversation(
                     session, cid
                 )
             except Exception as exc:

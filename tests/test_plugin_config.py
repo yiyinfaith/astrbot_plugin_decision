@@ -40,7 +40,15 @@ def host(monkeypatch, tmp_path):
 
     test_logger = _TestLogger()
     module("astrbot", logger=test_logger)
-    module("astrbot.api", logger=test_logger)
+    module(
+        "astrbot.api",
+        __path__=[],
+        logger=test_logger,
+        AstrBotConfig=Config,
+        FunctionTool=SimpleNamespace,
+        ToolSet=SimpleNamespace,
+    )
+    module("astrbot.api.agents", TextPart=SimpleNamespace)
     module(
         "astrbot.api.event",
         AstrMessageEvent=object,
@@ -50,6 +58,15 @@ def host(monkeypatch, tmp_path):
             on_llm_response=decorator,
             command=decorator,
         ),
+    )
+    module(
+        "astrbot.api.event.filter",
+        EventMessageType=SimpleNamespace(GROUP_MESSAGE=1, PRIVATE_MESSAGE=2),
+    )
+    module(
+        "astrbot.api.platform",
+        MessageType=SimpleNamespace(GROUP_MESSAGE=1, FRIEND_MESSAGE=2),
+        MessageSession=SimpleNamespace(from_str=lambda s: s),
     )
     module("astrbot.api.provider", ProviderRequest=object)
     module("astrbot.api.star", Context=object, Star=Star, register=decorator)

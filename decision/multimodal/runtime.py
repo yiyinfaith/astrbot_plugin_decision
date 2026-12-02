@@ -20,7 +20,7 @@ from typing import Any
 from astrbot.api import logger
 
 try:  # pragma: no cover - AstrBot always provides this
-    from astrbot.core.agent.message import TextPart
+    from astrbot.api.agents import TextPart
 except ImportError:  # pragma: no cover
 
     class TextPart:  # type: ignore[no-redef]

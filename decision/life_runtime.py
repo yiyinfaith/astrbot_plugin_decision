@@ -109,9 +109,6 @@ class CurrentPersonaResolver:
         self.context = context
 
     async def resolve(self, umo):
-        manager = self.context.conversation_manager
-        cid = await manager.get_curr_conversation_id(umo)
-        conv = await manager.get_conversation(umo, cid) if cid else None
         cfg = self.context.get_config(umo=umo)
         platform_name = ""
         try:
@@ -121,13 +118,29 @@ class CurrentPersonaResolver:
             pass
         resolver = getattr(self.context.persona_manager, "resolve_selected_persona", None)
         if resolver:
-            pid, persona, _, _ = await resolver(
-                umo=umo,
-                conversation_persona_id=getattr(conv, "persona_id", None),
-                platform_name=platform_name,
-                provider_settings=cfg.get("provider_settings", {}),
-            )
-            return PersonaContext(str(pid or "default"), str((persona or {}).get("prompt", "")))
+            try:
+                resolved = await resolver(umo=umo, platform_name=platform_name)
+                if isinstance(resolved, tuple) and len(resolved) >= 2:
+                    pid, persona = resolved[0], resolved[1]
+                    return PersonaContext(
+                        str(pid or "default"),
+                        str((persona or {}).get("prompt", "")),
+                    )
+            except TypeError:
+                manager = getattr(self.context, "conversations", None) or getattr(
+                    self.context, "conversation_manager", None
+                )
+                cid = await manager.get_curr_conversation_id(umo)
+                conv = await manager.get_conversation(umo, cid) if cid else None
+                pid, persona, _, _ = await resolver(
+                    umo=umo,
+                    conversation_persona_id=getattr(conv, "persona_id", None),
+                    platform_name=platform_name,
+                    provider_settings=cfg.get("provider_settings", {}),
+                )
+                return PersonaContext(
+                    str(pid or "default"), str((persona or {}).get("prompt", ""))
+                )
         from .virtual_life.core.persona import PersonaResolver
 
         return await PersonaResolver(self.context).resolve(umo)
@@ -138,7 +151,7 @@ class CurrentPersonaResolver:
             if current.id == persona_id:
                 return current
         if str(persona_id) == "default":
-            default = await self.context.persona_manager.get_default_persona_v3()
+            default = await self.context.persona_manager.get_default_persona_v3(umo=fallback_umo)
             return PersonaContext("default", str((default or {}).get("prompt", "")))
         persona = await self.context.persona_manager.get_persona(persona_id)
         return PersonaContext(
@@ -216,6 +229,7 @@ class LifeRuntime(VirtualLifeBase):
         self._contact_attempts = {}
         self._delivery_contact_ids = {}
         self._delivery_persona_ids = {}
+        self._proactive_send_hooks = {}
         self.weather = WeatherService(self)
         # Trigger and intent of the candidate being judged, for its records.
         self._audit_context: dict[str, tuple[str, str]] = {}

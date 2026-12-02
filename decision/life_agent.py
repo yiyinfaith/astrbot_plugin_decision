@@ -1,15 +1,16 @@
-"""Dispatch unsolicited messages through AstrBot's native Agent and send stages."""
+"""Dispatch unsolicited messages through AstrBot v4.30+ AgentRuntime and send stages."""
 
 from __future__ import annotations
 
 import asyncio
 import copy
-import dataclasses
 import inspect
-from dataclasses import fields
+import json
+from collections.abc import Mapping
+from types import SimpleNamespace
+from typing import Any
 
-# AstrBot's own default for the main agent's per-tool time budget.
-TOOL_CALL_TIMEOUT_DEFAULT = 120
+from astrbot.api import logger
 
 
 class PlatformUnavailableError(RuntimeError):
@@ -20,28 +21,160 @@ class PlatformSendError(RuntimeError):
     """The platform rejected or failed one outgoing proactive message."""
 
 
+def _conv_manager(ctx: Any) -> Any:
+    return getattr(ctx, "conversations", None) or getattr(ctx, "conversation_manager", None)
+
+
+def _parse_history(raw: Any) -> list[dict[str, Any]] | None:
+    if isinstance(raw, list):
+        return list(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return parsed
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+    if raw in ("", None):
+        return []
+    return None
+
+
+def _message_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text", ""))
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return ""
+
+
+def _rollback_unsent_turn(history: list[dict[str, Any]], prompt: str) -> list[dict[str, Any]] | None:
+    """Remove only the unsent proactive turn without dropping concurrent user messages."""
+
+    start_idx = None
+    for idx in range(len(history) - 1, -1, -1):
+        msg = history[idx]
+        if (
+            isinstance(msg, dict)
+            and msg.get("role") == "user"
+            and prompt in _message_text(msg.get("content"))
+        ):
+            start_idx = idx
+            break
+    if start_idx is None:
+        return None
+    end_idx = len(history)
+    for idx in range(start_idx + 1, len(history)):
+        msg = history[idx]
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "user":
+            text = _message_text(msg.get("content"))
+            if not text.startswith("[Image from tool '"):
+                end_idx = idx
+                break
+    return history[:start_idx] + history[end_idx:]
+
+
+def _usage_proxy(turn_result: Any) -> Any:
+    usage = getattr(turn_result, "usage", None)
+    if usage is None:
+        return None
+    return SimpleNamespace(
+        usage=SimpleNamespace(
+            input_tokens=getattr(usage, "input_tokens", None),
+            output_tokens=getattr(usage, "output_tokens", None),
+            total=getattr(usage, "total_tokens", None),
+        )
+    )
+
+
+def _make_wakeup_event(
+    *,
+    ctx: Any,
+    session: Any,
+    platform: Any,
+    prompt: str,
+    extras: dict[str, Any] | None = None,
+) -> Any:
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+
+    event = AgentWakeupEvent(
+        context=ctx,
+        session=session,
+        platform_meta=platform.meta(),
+        prompt=prompt,
+        source="plugin",
+        source_id="astrbot_plugin_decision",
+        role="member",
+    )
+    for key, value in (extras or {}).items():
+        event.set_extra(key, value)
+    return event
+
+
+def apply_wakeup_metadata(runtime: Any, event: Any) -> None:
+    """Populate proactive lifecycle extras and send hook on an AgentWakeupEvent."""
+    meta = event.get_extra("agent_metadata", None)
+    if not isinstance(meta, Mapping):
+        return
+    decision_meta = meta.get("astrbot_plugin_decision")
+    if not isinstance(decision_meta, Mapping) or decision_meta.get("kind") != "life_proactive":
+        return
+    generation = int(decision_meta.get("generation", 0) or 0)
+    event.set_extra("decision_life_proactive", True)
+    event.set_extra("decision_life_generation", generation)
+    media_choice = decision_meta.get("media_choice")
+    if isinstance(media_choice, (list, tuple)) and len(media_choice) >= 3:
+        event.set_extra("decision_life_media_kind", str(media_choice[0] or ""))
+        event.set_extra("decision_life_media_min", int(media_choice[1]))
+        event.set_extra("decision_life_media_max", int(media_choice[2]))
+        event.set_extra("decision_life_media_used", 0)
+    else:
+        event.set_extra("decision_life_media_kind", "")
+        event.set_extra("decision_life_media_max", 0)
+        event.set_extra("decision_life_media_used", 0)
+    proactive_provider = str(decision_meta.get("proactive_llm_provider", "") or "").strip()
+    if proactive_provider:
+        event.set_extra("selected_provider", proactive_provider)
+    if runtime is not None:
+        hooks = getattr(runtime, "_proactive_send_hooks", None)
+        send_hook = (
+            hooks.get((str(event.unified_msg_origin), generation))
+            if isinstance(hooks, dict)
+            else None
+        )
+        if callable(send_hook):
+            event.send = send_hook
+
+
 async def send_prepared_contact(runtime, task):
     """Send prepared text through the host's decoration/respond hooks, once.
 
     Future contacts never execute another unconstrained Agent at the deadline.
     The reservation and claim have already succeeded before this function runs.
     """
-    from astrbot.core.cron.events import CronMessageEvent
-    from astrbot.core.message.message_event_result import ResultContentType
+    from astrbot.api.event import ResultContentType
+    from astrbot.api.platform import MessageSession
     from astrbot.core.pipeline.context import PipelineContext
     from astrbot.core.pipeline.respond.stage import RespondStage
     from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
-    from astrbot.core.platform.message_session import MessageSession
-
     umo = task["umo"]
     ctx = copy.copy(runtime.context)
     original_send = runtime.context.send_message
     session = MessageSession.from_str(umo)
-    event = CronMessageEvent(
-        context=ctx,
+    platform = ctx.get_platform_inst(session.platform_id)
+    if platform is None:
+        raise PlatformUnavailableError("目标平台未连接")
+    event = _make_wakeup_event(
+        ctx=ctx,
         session=session,
-        message="已约定的未来联系",
-        message_type=session.message_type,
+        platform=platform,
+        prompt="已约定的未来联系",
         extras={
             "decision_life_proactive": True,
             "decision_scheduled_contact": task["id"],
@@ -49,11 +182,6 @@ async def send_prepared_contact(runtime, task):
             "decision_life_media_max": 0,
         },
     )
-    event.role = "member"
-    platform = ctx.get_platform_inst(session.platform_id)
-    if platform is None:
-        raise PlatformUnavailableError("目标平台未连接")
-    event.platform_meta = platform.meta()
     cfg = ctx.get_config(umo=umo)
     plugins = cfg.get("plugin_set", ["*"])
     if plugins != ["*"] and "astrbot_plugin_decision" not in plugins:
@@ -154,97 +282,50 @@ async def dispatch_life_agent(
     offered_ideas=(),
     offered_topics=(),
 ) -> bool:
-    from astrbot.api import logger
+    from astrbot.api.agents import OutputReady, PlainInput, TurnStatus, chain_from_content
+    from astrbot.api.event import MessageChain, ResultContentType
     from astrbot.api.message_components import Plain
-    from astrbot.core.astr_main_agent import MainAgentBuildConfig, build_main_agent
-    from astrbot.core.cron.events import CronMessageEvent
-    from astrbot.core.message.message_event_result import ResultContentType
-    from astrbot.core.pipeline.context import PipelineContext, call_event_hook
+    from astrbot.api.platform import MessageSession
+    from astrbot.core.pipeline.context import PipelineContext
     from astrbot.core.pipeline.respond.stage import RespondStage
     from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
-    from astrbot.core.platform.message_session import MessageSession
-    from astrbot.core.star.star_handler import EventType
-    from astrbot.core.utils.session_lock import session_lock_manager
 
     ctx = runtime.context
     session = MessageSession.from_str(umo)
-    extras = {
-        "decision_life_proactive": True,
-        "decision_life_generation": generation,
-        "decision_life_media_kind": "",
-        "decision_life_media_max": 0,
-        "decision_life_media_used": 0,
-    }
-    if media_choice:
-        extras.update(
-            decision_life_media_kind=media_choice[0],
-            decision_life_media_min=int(media_choice[1]),
-            decision_life_media_max=int(media_choice[2]),
-            decision_life_media_used=0,
-        )
-    event = CronMessageEvent(
-        context=ctx,
-        session=session,
-        message=prompt,
-        message_type=session.message_type,
-        extras=extras,
-    )
-    event.role = "member"  # A scheduled task never inherits administrator rights.
     platform = ctx.get_platform_inst(session.platform_id)
     if platform is None:
         raise PlatformUnavailableError("目标平台未连接")
-    event.platform_meta = platform.meta()
     cfg = ctx.get_config(umo=umo)
     plugins = cfg.get("plugin_set", ["*"])
-    event.plugins_name = None if plugins == ["*"] else plugins
     if plugins != ["*"] and "astrbot_plugin_decision" not in plugins:
         return False
-    settings = cfg.get("provider_settings", {})
-    manager = getattr(ctx, "_star_manager", None)
-    if manager is None:
-        raise RuntimeError("当前 AstrBot 不提供原生发送管道")
-    pipe = PipelineContext(cfg, manager, event.get_platform_id())
-    values = {f.name: settings[f.name] for f in fields(MainAgentBuildConfig) if f.name in settings}
-    # Newer hosts receive fallback IDs as a separate build option rather than
-    # reading fallback_chat_models from provider_settings inside the builder.
-    if any(
-        field_info.name == "fallback_provider_ids" for field_info in fields(MainAgentBuildConfig)
-    ):
-        configured_fallbacks = settings.get("fallback_chat_models", [])
-        values["fallback_provider_ids"] = (
-            list(configured_fallbacks) if isinstance(configured_fallbacks, list) else []
-        )
-    # ``tool_call_timeout`` has no default in newer AstrBot releases, and it is
-    # absent from provider_settings on hosts that never customised it. Fill every
-    # required field that has no default so the scheduled agent can still build.
-    for field_info in fields(MainAgentBuildConfig):
-        if field_info.name in values:
-            continue
-        if (
-            field_info.default is dataclasses.MISSING
-            and field_info.default_factory is dataclasses.MISSING
-        ):
-            values[field_info.name] = TOOL_CALL_TIMEOUT_DEFAULT
-    values.update(
-        streaming_response=False, provider_settings=settings, timezone=cfg.get("timezone")
-    )
-    config = MainAgentBuildConfig(**values)
-    selected = runtime.config["schedule_settings"].get("proactive_llm_provider", "")
+    selected = str(runtime.config["schedule_settings"].get("proactive_llm_provider", "") or "").strip()
     provider = ctx.get_provider_by_id(selected) if selected else None
     if selected and provider is None:
         raise RuntimeError("配置的主动消息模型不存在")
+    if not runtime.can_commit(umo, generation):
+        return False
+
+    conv_mgr = _conv_manager(ctx)
+    pre_cid = None
+    pre_history: list[dict[str, Any]] | None = None
+    if conv_mgr is not None:
+        try:
+            pre_cid = await conv_mgr.get_curr_conversation_id(umo)
+            if pre_cid:
+                pre_conv = await conv_mgr.get_conversation(umo, pre_cid)
+                pre_history = _parse_history(getattr(pre_conv, "history", None))
+        except Exception:
+            pre_cid = None
+            pre_history = None
 
     sent = 0
-    runner = None
-    result = None
-    initial_user = None
     split = False
     send_failure = None
     delivering_final = False
     final_delivery = False
-    actual_texts = []
+    actual_texts: list[str] = []
     original_send = ctx.send_message
-    delivery_context = copy.copy(ctx)
 
     async def guarded_send(target, chain):
         nonlocal sent, send_failure, final_delivery
@@ -279,29 +360,25 @@ async def dispatch_life_agent(
         temporal = getattr(runtime, "temporal", None)
         sent += 1
         final_delivery = final_delivery or delivering_final
-        event._has_send_oper = True
         if temporal and delivered_text:
             try:
-                await temporal.activate_from_event(event, delivered_text)
+                probe_event = _make_wakeup_event(
+                    ctx=ctx,
+                    session=session,
+                    platform=platform,
+                    prompt=prompt,
+                    extras={"decision_life_proactive": True},
+                )
+                await temporal.activate_from_event(probe_event, delivered_text)
             except Exception as exc:
                 runtime.record_audit(umo, True, "消息已送出，承诺计时未确认：" + type(exc).__name__)
         return True
 
-    # A per-run Context copy also covers AstrBot's send_message_to_user tool,
-    # which sends through Context directly rather than through event.send.
-    # The real shared Context and other plugins are never patched.
-    delivery_context.send_message = guarded_send
-    event.context_obj = delivery_context
-
-    # CronMessageEvent.send discards Context.send_message's bool. Track it
-    # directly so a disconnected platform can never consume a daily quota.
     async def send(chain):
         if not await runtime.validate_commit(umo, generation, persona_id):
             raise RuntimeError("主动候选已过期或会话已更新")
         segments = [chain]
         if split and len(chain.chain) == 1 and isinstance(chain.chain[0], Plain):
-            from astrbot.api.event import MessageChain
-
             segments = [
                 MessageChain().message(text)
                 for text in runtime.message_segmenter.split(
@@ -317,162 +394,205 @@ async def dispatch_life_agent(
                     runtime.message_segmenter.interval_for("".join(c.text for c in part.chain))
                 )
 
-    event.send = send
-    async with session_lock_manager.acquire_lock(umo):
-        if not runtime.can_commit(umo, generation):
-            return False
-        result = await build_main_agent(
-            event=event,
-            plugin_context=delivery_context,
-            config=config,
-            provider=provider,
-            apply_reset=False,
-        )
-        if not result:
-            return False
-        pending = result.reset_coro
-        try:
-            if await call_event_hook(event, EventType.OnLLMRequestEvent, result.provider_request):
-                return False
-            if pending:
-                await pending
-                pending = None
-            runner = result.agent_runner
-            initial_user = next(
-                (
-                    m
-                    for m in reversed(runner.run_context.messages)
-                    if getattr(m, "role", "") == "user"
-                ),
-                None,
-            )
-            async for _ in runner.step_until_done(int(settings.get("max_agent_step", 30))):
-                if not runtime.can_commit(umo, generation):
-                    return sent > 0
-            response = runner.get_final_llm_resp()
-            from .usage_meter import record as record_usage
+    guard_key = (umo, generation)
+    guards = getattr(runtime, "_proactive_send_hooks", None)
+    if isinstance(guards, dict):
+        guards[guard_key] = send
 
-            record_usage("主动发起·消息生成", response=response, prompt=prompt)
-            # MAIN_AGENT_HOOKS already dispatches OnLLMResponseEvent. Calling
-            # it again would apply other plugins' state changes twice.
-            if response and getattr(response, "role", "assistant") == "assistant":
-                text = str(response.completion_text or "").strip()
-                if text and offered_topics and getattr(runtime, "conversation", None):
-                    open_ids = {
-                        t["id"]
-                        for t in runtime.conversation.topics(umo, persona_id)
-                        if t["status"] == "open"
-                    }
-                    if any(topic["id"] not in open_ids for topic in offered_topics):
-                        runtime.record_audit(
-                            umo, False, "生成期间话题已经结束或已经询问，取消本次候选"
-                        )
-                        text = ""
-                delivery = getattr(runtime, "delivery", None)
-                if text and delivery and delivery.repeated(umo, persona_id, text):
-                    runtime.record_audit(umo, False, "候选与最近实际发出的内容重复，已抑制重复发送")
-                    text = ""
-                if text and runtime.can_commit(umo, generation):
-                    delivering_final = True
-                    result_chain = event.plain_result(text)
-                    result_chain.set_result_content_type(ResultContentType.LLM_RESULT)
-                    event.set_result(result_chain)
-                    setattr(event, "__is_llm_reply", True)
-                    for cls in (ResultDecorateStage, RespondStage):
-                        stage = cls()
-                        await stage.initialize(pipe)
-                        if cls is RespondStage:
-                            # Let native/output enhancement splitting take
-                            # precedence. Never split the same reply twice.
-                            native_split = (
-                                cfg.get("platform_settings", {})
-                                .get("segmented_reply", {})
-                                .get("enable", False)
-                            )
-                            split = not native_split and not event.get_extra(
-                                "decision_output_handled", False
-                            )
-                        step = stage.process(event)
-                        if inspect.isasyncgen(step):
-                            async for _ in step:
-                                pass
-                        else:
-                            await step
-                        if event.is_stopped():
-                            break
-            if not sent and send_failure:
-                raise send_failure
-            return sent > 0
-        except Exception as exc:
-            if not sent:
-                raise
-            logger.warning("Decision Engine 主动消息已部分发送，后续处理失败：%s", str(exc)[:200])
-            return True
-        finally:
-            delivery = getattr(runtime, "delivery", None)
-            if actual_texts and delivery:
-                ident = runtime._delivery_contact_ids.get(umo) or runtime.ledger.new_id()
-                try:
-                    await delivery.record(
-                        umo,
-                        persona_id,
-                        ident,
-                        "\n".join(actual_texts),
-                        ideas=offered_ideas,
-                        topics=offered_topics,
+    run = None
+    turn_result = None
+    turn_cid = pre_cid
+    collected_outputs: list[OutputReady] = []
+
+    try:
+        meta_payload: dict[str, Any] = {
+            "kind": "life_proactive",
+            "generation": generation,
+            "persona_id": persona_id,
+            "intent": intent,
+            "media_choice": list(media_choice) if media_choice else None,
+            "proactive_llm_provider": selected,
+        }
+        run = await ctx.agent.run_turn(
+            umo=umo,
+            input_message=[PlainInput(text=prompt)],
+            send_to_user=False,
+            metadata={"astrbot_plugin_decision": meta_payload},
+        )
+        try:
+            session_status = await run.get_session()
+            if getattr(session_status, "id", None):
+                turn_cid = session_status.id
+        except Exception:
+            pass
+
+        async for agent_event in run.events():
+            if not runtime.can_commit(umo, generation):
+                if not sent:
+                    await run.cancel()
+                    break
+            payload = getattr(agent_event, "payload", None)
+            if getattr(agent_event, "type", None) == "output.ready" and isinstance(
+                payload, OutputReady
+            ):
+                collected_outputs.append(payload)
+
+        turn_result = await run.result()
+        from .usage_meter import record as record_usage
+
+        record_usage("主动发起·消息生成", response=_usage_proxy(turn_result), prompt=prompt)
+
+        for output in collected_outputs:
+            if getattr(output, "source", "") == "tool":
+                if not runtime.can_commit(umo, generation):
+                    break
+                await guarded_send(session, chain_from_content(output.content))
+
+        reply_texts: list[str] = []
+        for output in collected_outputs:
+            if getattr(output, "source", "") == "reply":
+                chain = chain_from_content(output.content)
+                text_part = "".join(
+                    c.text for c in getattr(chain, "chain", []) if isinstance(c, Plain)
+                ).strip()
+                if text_part:
+                    reply_texts.append(text_part)
+        if not reply_texts and turn_result and turn_result.status == TurnStatus.COMPLETED:
+            fallback_text = str(getattr(turn_result, "text", "") or "").strip()
+            if fallback_text:
+                reply_texts.append(fallback_text)
+
+        text = "\n".join(reply_texts).strip()
+        if text and offered_topics and getattr(runtime, "conversation", None):
+            open_ids = {
+                t["id"]
+                for t in runtime.conversation.topics(umo, persona_id)
+                if t["status"] == "open"
+            }
+            if any(topic["id"] not in open_ids for topic in offered_topics):
+                runtime.record_audit(
+                    umo, False, "生成期间话题已经结束或已经询问，取消本次候选"
+                )
+                text = ""
+        delivery = getattr(runtime, "delivery", None)
+        if text and delivery and delivery.repeated(umo, persona_id, text):
+            runtime.record_audit(umo, False, "候选与最近实际发出的内容重复，已抑制重复发送")
+            text = ""
+        if text and runtime.can_commit(umo, generation):
+            delivering_final = True
+            delivery_context = copy.copy(ctx)
+            delivery_context.send_message = guarded_send
+            delivery_event = _make_wakeup_event(
+                ctx=delivery_context,
+                session=session,
+                platform=platform,
+                prompt=prompt,
+                extras={
+                    "decision_life_proactive": True,
+                    "decision_life_generation": generation,
+                },
+            )
+            delivery_event.plugins_name = None if plugins == ["*"] else plugins
+            delivery_event.send = send
+            delivery_event.context_obj = delivery_context
+            pipe = PipelineContext(cfg, ctx._star_manager, delivery_event.get_platform_id())
+            result_chain = delivery_event.plain_result(text)
+            result_chain.set_result_content_type(ResultContentType.LLM_RESULT)
+            delivery_event.set_result(result_chain)
+            setattr(delivery_event, "__is_llm_reply", True)
+            for cls in (ResultDecorateStage, RespondStage):
+                stage = cls()
+                await stage.initialize(pipe)
+                if cls is RespondStage:
+                    native_split = (
+                        cfg.get("platform_settings", {})
+                        .get("segmented_reply", {})
+                        .get("enable", False)
                     )
-                except Exception as exc:
-                    logger.warning(
-                        "Decision 主动消息已经发送，记录保存失败：%s", type(exc).__name__
+                    split = not native_split and not delivery_event.get_extra(
+                        "decision_output_handled", False
                     )
-            if sent and runner:
-                # Persist the actual tool-loop messages, including photo/video
-                # tool status. Do not invent a user message or discard tools.
-                messages = runner.run_context.messages
-                history = []
-                skipped_initial_system = False
-                for message in messages:
-                    if getattr(message, "role", "") == "system" and not skipped_initial_system:
-                        skipped_initial_system = True
-                        continue
-                    if getattr(message, "_no_save", False):
-                        continue
-                    if (
-                        message is messages[-1]
-                        and getattr(message, "role", "") == "assistant"
-                        and not getattr(message, "tool_calls", None)
-                        and not final_delivery
-                    ):
-                        # A tool may already have delivered media before a
-                        # new human message invalidates the final text. Keep
-                        # that tool history, never invent an unsent reply.
-                        continue
-                    if message is initial_user:
-                        # Save an explicit Bot-origin note instead of the
-                        # internal generation instructions as a human utterance.
+                step = stage.process(delivery_event)
+                if inspect.isasyncgen(step):
+                    async for _ in step:
+                        pass
+                else:
+                    await step
+                if delivery_event.is_stopped():
+                    break
+        if not sent and send_failure:
+            raise send_failure
+        return sent > 0
+    except Exception as exc:
+        if not sent:
+            raise
+        logger.warning("Decision Engine 主动消息已部分发送，后续处理失败：%s", str(exc)[:200])
+        return True
+    finally:
+        if isinstance(guards, dict):
+            guards.pop(guard_key, None)
+        delivery = getattr(runtime, "delivery", None)
+        if actual_texts and delivery:
+            ident = runtime._delivery_contact_ids.get(umo) or runtime.ledger.new_id()
+            try:
+                await delivery.record(
+                    umo,
+                    persona_id,
+                    ident,
+                    "\n".join(actual_texts),
+                    ideas=offered_ideas,
+                    topics=offered_topics,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Decision 主动消息已经发送，记录保存失败：%s", type(exc).__name__
+                )
+        if conv_mgr is not None:
+            try:
+                target_cid = turn_cid or await conv_mgr.get_curr_conversation_id(umo)
+                if sent and target_cid:
+                    conv = await conv_mgr.get_conversation(umo, target_cid)
+                    history = _parse_history(getattr(conv, "history", None)) if conv else None
+                    if isinstance(history, list):
                         note = runtime.config["delivery_settings"][
                             "proactive_history_note_template"
                         ].replace("{intent}", intent)
-                        history.append(
-                            {
-                                "role": "user",
-                                "content": "[机器人主动发起事件，并非用户发言]\n" + note,
-                            }
-                        )
-                    else:
-                        history.append(
-                            message.model_dump() if hasattr(message, "model_dump") else message
-                        )
-                req = result.provider_request
-                if req.conversation:
-                    try:
-                        await ctx.conversation_manager.update_conversation(
-                            umo, req.conversation.cid, history=history
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "Decision Engine 主动消息已发送，但历史保存失败：%s", str(exc)[:160]
-                        )
-                await runtime.storage.save_sessions()
-            if pending and inspect.iscoroutine(pending):
-                pending.close()
+                        replacement_note = "[机器人主动发起事件，并非用户发言]\n" + note
+                        replaced = False
+                        for idx in range(len(history) - 1, -1, -1):
+                            msg = history[idx]
+                            if (
+                                isinstance(msg, dict)
+                                and msg.get("role") == "user"
+                                and prompt in _message_text(msg.get("content"))
+                            ):
+                                history[idx] = {"role": "user", "content": replacement_note}
+                                replaced = True
+                                break
+                        if (
+                            not final_delivery
+                            and history
+                            and isinstance(history[-1], dict)
+                            and history[-1].get("role") == "assistant"
+                            and not history[-1].get("tool_calls")
+                        ):
+                            history.pop()
+                        if replaced or not final_delivery:
+                            await conv_mgr.update_conversation(umo, target_cid, history=history)
+                elif not sent and target_cid and pre_history is not None:
+                    conv = await conv_mgr.get_conversation(umo, target_cid)
+                    current_history = (
+                        _parse_history(getattr(conv, "history", None)) if conv else None
+                    )
+                    if current_history is not None and current_history != pre_history:
+                        rolled_back = _rollback_unsent_turn(current_history, prompt)
+                        if rolled_back is not None and rolled_back != current_history:
+                            await conv_mgr.update_conversation(
+                                umo, target_cid, history=rolled_back
+                            )
+            except Exception as exc:
+                logger.warning(
+                    "Decision Engine 主动消息历史整理失败：%s", str(exc)[:160]
+                )
+        if sent:
+            await runtime.storage.save_sessions()

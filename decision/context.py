@@ -129,6 +129,8 @@ def question_id(prefix: str, name: str, index: int) -> str:
 
 
 def is_handoff_tool(tool: Any) -> bool:
+    if bool(getattr(tool, "is_subagent", False)) or tool.__class__.__name__ == "SubAgentSpec":
+        return True
     try:
         from astrbot.core.agent.handoff import HandoffTool
 
@@ -143,11 +145,28 @@ def is_handoff_tool(tool: Any) -> bool:
     return tool.__class__.__name__ == "HandoffTool"
 
 
+def mcp_server_from_tool(tool: Any) -> str:
+    """Return the MCP server name from attributes or ``mcp__<server>__<tool>``."""
+
+    server_name = str(getattr(tool, "mcp_server_name", "") or "").strip()
+    if server_name:
+        return server_name
+    name = str(getattr(tool, "name", "") or "").strip()
+    if name.startswith("mcp__"):
+        parts = name.split("__", 2)
+        if len(parts) == 3 and parts[1].strip():
+            return parts[1].strip()
+    return ""
+
+
 def is_mcp_tool(tool: Any) -> bool:
     """Return whether an AstrBot function tool is provided by an MCP server."""
 
     server_name = str(getattr(tool, "mcp_server_name", "") or "").strip()
     if server_name:
+        return True
+    name = str(getattr(tool, "name", "") or "").strip()
+    if name.startswith("mcp__") and len(name.split("__", 2)) == 3:
         return True
     cls = type(tool)
     class_name = str(getattr(cls, "__name__", "")).casefold()

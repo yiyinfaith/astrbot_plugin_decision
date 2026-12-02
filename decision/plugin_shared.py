@@ -16,15 +16,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from astrbot.api import logger
+from astrbot.api import AstrBotConfig, FunctionTool, ToolSet, logger
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event.filter import EventMessageType
+from astrbot.api.platform import MessageType
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star
-from astrbot.core import AstrBotConfig
 from astrbot.core.agent.handoff import HandoffTool
-from astrbot.core.agent.tool import FunctionTool, ToolSet
-from astrbot.core.platform import MessageType
-from astrbot.core.star.filter.event_message_type import EventMessageType
 from astrbot.core.utils.astrbot_path import get_astrbot_config_path
 
 from . import usage_meter
@@ -32,6 +30,7 @@ from .context import (
     build_decision_state,
     is_handoff_tool,
     is_mcp_tool,
+    mcp_server_from_tool,
     question_id,
     short_description,
     tool_is_active,
