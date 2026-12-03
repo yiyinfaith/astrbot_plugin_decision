@@ -44,11 +44,7 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
         self.context = context
         self.config = config
         self._settings_path = self._get_settings_path(config)
-        usage_meter.install(
-            usage_meter.UsageMeter(
-                self._settings_path.parent.parent / "plugin_data" / PLUGIN_NAME / "usage.json"
-            )
-        )
+        usage_meter.install(usage_meter.UsageMeter(self._plugin_data_dir() / "usage.json"))
         # A Provider saved in the detail file by older dashboards; read only
         # by the one-time migration into the native config below.
         self._loaded_legacy_provider: str | None = None
@@ -456,6 +452,11 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
                 f"/{PLUGIN_NAME}/{route}", handler, methods, f"Personal network {route}"
             )
 
+    def _plugin_data_dir(self) -> Path:
+        """``data/plugin_data/<plugin>``: where all persistent data lives."""
+
+        return self._settings_path.parent.parent / "plugin_data" / PLUGIN_NAME
+
     @staticmethod
     def _get_settings_path(config: AstrBotConfig) -> Path:
         config_path = getattr(config, "config_path", "")
@@ -711,10 +712,17 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
         if self._output_runtime is None:
             from .decision.outputpro_runtime import OutputPipelineRuntime
 
-            self._output_runtime = OutputPipelineRuntime(
-                self.context,
-                self._settings_path.parent / PLUGIN_NAME,
-            )
+            from .decision.data_paths import move_legacy
+
+            output_dir = self._plugin_data_dir()
+            legacy_dir = self._settings_path.parent / PLUGIN_NAME
+            for name in ("default_quotes.json", "char_frequency.json", "image_cache"):
+                move_legacy(legacy_dir / name, output_dir / name)
+            try:
+                legacy_dir.rmdir()
+            except OSError:
+                pass
+            self._output_runtime = OutputPipelineRuntime(self.context, output_dir)
         config = self._setting("output_pipeline", {})
         if not isinstance(config, Mapping):
             config = {}

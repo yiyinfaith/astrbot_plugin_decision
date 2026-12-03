@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.18 (2026-12-03)
+
+### 修复
+
+- **持久化数据统一放到 `data/plugin_data/astrbot_plugin_decision/`**：多模态缓存 `multimodal_cache.json` 和输出增强的 `default_quotes.json`、`char_frequency.json`、`image_cache` 之前写在 `data/config/` 下，现改到插件数据目录；旧位置已有的文件在首次加载时自动迁移，不丢数据。
+
 ## 0.4.17 (2026-12-02)
 
 ### 修复 0.4.16 的主动发起适配

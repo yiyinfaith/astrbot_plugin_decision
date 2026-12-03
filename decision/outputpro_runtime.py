@@ -109,7 +109,9 @@ class OutputPipelineRuntime:
                     if normalized in {
                         "data/plugins/astrbot_plugin_outputpro/default_quotes.json",
                         "data/plugins/astrbot_plugin_decision/outputboost/default_quotes.json",
-                    }:
+                    } or normalized.endswith(
+                        "/config/astrbot_plugin_decision/default_quotes.json"
+                    ):
                         value = str(local_quotes)
                     quote_files.append(value)
             summary["quotes_files"] = quote_files or [str(local_quotes)]

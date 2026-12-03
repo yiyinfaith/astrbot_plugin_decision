@@ -22,11 +22,14 @@ class LifeMixin:
             return self._multimodal
         from .multimodal.runtime import MultimodalRuntime
 
-        base = (
-            Path(self._settings_path).parent
-            if getattr(self, "_settings_path", None)
-            else Path.cwd()
-        )
+        if getattr(self, "_settings_path", None):
+            from .data_paths import move_legacy
+
+            config_dir = Path(self._settings_path).parent
+            base = config_dir.parent / "plugin_data" / PLUGIN_NAME
+            move_legacy(config_dir / "multimodal_cache.json", base / "multimodal_cache.json")
+        else:
+            base = Path.cwd()
         runtime = MultimodalRuntime(self, data_dir=base, settings=self._multimodal_settings())
         self._multimodal = runtime
         return runtime
