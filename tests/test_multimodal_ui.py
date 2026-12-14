@@ -30,10 +30,10 @@ def test_flow_enhancement_has_two_sub_tabs():
 def test_each_flow_card_belongs_to_one_sub_tab():
     html = page_text()
     # Input group: the original analysis card plus the new multi-modal card.
-    assert html.count('v-show="flowTab === \'input\'" class="glass-card"') == 2
+    assert html.count('v-show="flowTab === \'input\'" class="panel-card"') == 2
     # Output group: the original output card plus the output pipeline card.
-    assert 'v-show="flowTab === \'output\'" class="glass-card"' in html
-    assert 'class="glass-card output-config-card"' in html
+    assert 'v-show="flowTab === \'output\'" class="panel-card"' in html
+    assert 'class="panel-card output-config-card"' in html
 
 
 def test_original_input_and_output_settings_are_preserved():
@@ -90,13 +90,11 @@ def test_multimodal_section_is_under_input_enhancement():
     assert "<strong>启用多模态理解</strong>" in html
 
 
-def test_input_selects_use_readable_dark_glass_theme():
+def test_dashboard_uses_only_the_astrbot_theme():
     html = page_text()
-    assert ".dialogue-flow-page select:not([multiple])" in html
-    assert "appearance: none" in html
+    assert 'html[data-theme="dark"]' in html
     assert "color-scheme: dark" in html
-    assert ".dialogue-flow-page select:not([multiple]) option" in html
-    assert "#eaf3ff" in html
+    assert "liquid" not in html.lower()
 
 
 def test_model_dropdowns_are_populated_from_the_provider_catalog():

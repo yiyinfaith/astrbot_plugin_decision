@@ -1,7 +1,6 @@
 /*
- * Default theme: flat cards matching the AstrBot WebUI (Vuetify), following the
- * dashboard's light/dark theme through html[data-theme]. When the liquid-glass
- * switch is on, app.js disables this file and loads liquid.css instead.
+ * Flat cards matching the AstrBot WebUI (Vuetify), following the
+ * dashboard's light/dark theme through html[data-theme].
  */
 :root {
   --primary: #3c96ca;
@@ -66,8 +65,6 @@ summary { cursor: pointer; }
 /* Layout */
 .app-shell { width: min(1280px, 100%); margin: 0 auto; padding: 24px 24px 96px; }
 .hero { padding: 20px 24px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
-.glass-backdrop, .tab-glass, .threshold-glass, .decision-ring, .routing-visual { display: none; }
-.hero-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .eyebrow, .section-kicker { color: var(--primary); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; }
 .hero h1 { margin-top: 6px; }
 .hero p { color: var(--muted); }
@@ -96,7 +93,7 @@ summary { cursor: pointer; }
 .life-workspace-tabs button.advanced { margin-left: auto; }
 
 /* Cards and grids */
-.glass-card { min-width: 0; padding: 20px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.panel-card { min-width: 0; padding: 20px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .tools-page, .dialogue-flow-page, .life-page { display: grid; gap: 16px; }
 .tools-top-grid, .section-grid, .life-pair, .life-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .section-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); }
@@ -155,12 +152,6 @@ input[type="checkbox"], input[type="range"] { accent-color: var(--primary); }
 .switch input:checked + .switch-track::after { transform: translateX(16px); }
 .switch input:focus-visible + .switch-track { box-shadow: var(--focus); }
 .switch input:disabled + .switch-track { opacity: 0.5; }
-.liquid-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
-.plain-switch { appearance: none; -webkit-appearance: none; position: relative; flex: 0 0 auto; width: 36px; height: 20px; margin: 0; border-radius: 999px; background: var(--border-strong); cursor: pointer; transition: background 0.15s; }
-.plain-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s; }
-.plain-switch:checked { background: var(--primary); }
-.plain-switch:checked::after { transform: translateX(16px); }
-.plain-switch:disabled { opacity: 0.5; cursor: progress; }
 
 /* Scope blocks, notices and tables */
 .scope-mode { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-muted); }

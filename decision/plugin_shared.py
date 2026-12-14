@@ -195,8 +195,6 @@ DETAIL_DEFAULTS: dict[str, Any] = {
     "tool_noul_threshold": DEFAULT_TOOL_NOUL_THRESHOLD,
     "decision_pre_prompt": DEFAULT_POLICY,
     "main_llm_post_prompt": DEFAULT_MAIN_LLM_POST_PROMPT,
-    # Display preference for the plugin view: the optional liquid-glass theme.
-    "ui_liquid_glass": False,
     **OUTPUT_PAGE_DEFAULTS,
     **PROACTIVE_PAGE_DEFAULTS,
 }

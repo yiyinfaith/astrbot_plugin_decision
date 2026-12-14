@@ -11,58 +11,7 @@ async function waitForBridge(timeoutMs = 5000) {
   if (!bridge) throw new Error('AstrBot 页面桥接未加载，请重新打开插件页面');
   return bridge;
 }
-// The liquid-glass theme is optional. While it is off, neither the WebGL
-// library nor liquid.css is loaded and the page uses style.css.
-const ASSET_VERSION = '0.4.18';
-let glassLibraryLoading = null;
-let liquidSheetLoading = null;
-function supportsWebGL2() {
-  try {
-    const probe = document.createElement('canvas').getContext('webgl2');
-    probe?.getExtension('WEBGL_lose_context')?.loseContext();
-    return Boolean(probe);
-  } catch (e) { return false; }
-}
-function loadGlassLibrary() {
-  if (window.customElements?.get('liquid-glass')) return Promise.resolve();
-  if (!glassLibraryLoading) {
-    glassLibraryLoading = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = `./vendor/liquid-glass.js?v=${ASSET_VERSION}`;
-      script.onload = resolve;
-      script.onerror = () => { glassLibraryLoading = null; script.remove(); reject(new Error('液态玻璃效果加载失败，已保持简洁样式。')); };
-      document.head.appendChild(script);
-    });
-  }
-  return glassLibraryLoading;
-}
-function loadLiquidStylesheet() {
-  if (!liquidSheetLoading) {
-    liquidSheetLoading = new Promise((resolve, reject) => {
-      const link = document.createElement('link');
-      link.id = 'liquid-theme';
-      link.rel = 'stylesheet';
-      link.href = `./liquid.css?v=${ASSET_VERSION}`;
-      link.onload = resolve;
-      link.onerror = () => { liquidSheetLoading = null; link.remove(); reject(new Error('液态玻璃样式加载失败，已保持简洁样式。')); };
-      document.head.appendChild(link);
-    });
-  }
-  return liquidSheetLoading;
-}
-async function applyLiquidTheme(enabled) {
-  const base = document.getElementById('default-theme');
-  if (enabled) {
-    await Promise.all([loadGlassLibrary(), loadLiquidStylesheet()]);
-    if (base) base.disabled = true;
-  } else {
-    if (base) base.disabled = false;
-    document.getElementById('liquid-theme')?.remove();
-    liquidSheetLoading = null;
-  }
-  // The detailed network graph copies colours when it renders.
-  window.__decisionNetworkRestyle?.();
-}
+const ASSET_VERSION = '0.4.20';
 const DEFAULT_DECISION_PROMPT = `你是一个只负责结构化判断的 Decision Model。
 请严格根据当前场景、用户请求和候选能力逐项判断。
 不要生成最终回答，不要执行工具，不要发明候选名称。`;
@@ -154,11 +103,8 @@ const app = createApp({
     return {
       loading: true,
       loaded: false,
-      glassReady: false,
-      liquidGlass: false,
       providerTouched: false,
       fallbackProviderIds: [], fallbackTouched: false, fallbackPick: '',
-      switchingGlass: false,
       saving: false,
       activeTab: 'tools',
       proactiveTab: 'reactive', flowTab: 'input', messageInterjection: true,
@@ -771,146 +717,6 @@ const app = createApp({
     outputList(group, key) { const value = this.outputConfig?.[group]?.[key]; return Array.isArray(value) ? value.join('\n') : String(value || ''); },
     setOutputList(group, key, raw) { if (!this.form.dialogue_enhancement.output_pipeline[group]) this.form.dialogue_enhancement.output_pipeline[group] = {}; this.form.dialogue_enhancement.output_pipeline[group][key] = String(raw || '').split(/\n|[,，]/).map(item => item.trim()).filter(Boolean); },
     scopeList(value) { return String(value || '').split(/\n|[,，]/).map(item => item.trim()).filter(Boolean); },
-    syncThresholdGlass() {
-      const el = document.getElementById('thresholdGlass');
-      if (!this.glassReady || !el?.setState) return;
-      el.dataset.syncing = '1';
-      try { el.setState({sliderValue: Math.round(Math.max(0, Math.min(1, Number(this.form.tool_noul_threshold) || 0)) * 100)}); }
-      finally { delete el.dataset.syncing; }
-    },
-    syncDecisionRing() {
-      const el = document.getElementById('decisionRing');
-      if (!this.glassReady || !el?.setState) return;
-      el.dataset.syncing = '1';
-      try { el.setState({ringProgressValue: Math.round(Math.max(0, Math.min(1, Number(this.form.tool_noul_threshold) || 0)) * 100)}); }
-      finally { delete el.dataset.syncing; }
-    },
-    syncGlassNav() {
-      const el = document.getElementById('glassNav');
-      if (!this.glassReady || !el?.setState) return;
-      el.dataset.syncing = '1';
-      try { el.setState({selectedTab: this.tabs.findIndex(tab => tab.id === this.activeTab)}); }
-      finally { delete el.dataset.syncing; }
-    },
-    async applySavedGlass(enabled) {
-      // Display preference only; any failure quietly keeps the default theme.
-      if (enabled !== true || !supportsWebGL2()) return;
-      await this.setLiquidGlass(true).catch(() => this.setLiquidGlass(false).catch(() => {}));
-    },
-    async setLiquidGlass(value) {
-      // Serialised: the switch is disabled while a change is in progress.
-      if (this.switchingGlass) throw new Error('样式正在切换，请稍候');
-      this.switchingGlass = true;
-      try {
-        if (!value) this.releaseGlass();
-        await applyLiquidTheme(value);
-        this.liquidGlass = value;
-        if (value) {
-          await nextTick();
-          await this.initGlass().catch(() => { this.glassReady = false; });
-        }
-      } finally {
-        this.switchingGlass = false;
-      }
-    },
-    releaseGlass() {
-      this.glassReady = false;
-      if (this._navMedia && this._navLabelChange) this._navMedia.removeEventListener('change', this._navLabelChange);
-      this._navMedia = null; this._navLabelChange = null;
-    },
-    async toggleLiquidGlass(target) {
-      const value = target.checked;
-      try {
-        if (this.switchingGlass || value === this.liquidGlass) return;
-        if (value && !supportsWebGL2()) throw new Error('当前浏览器不支持 WebGL2，无法显示液态玻璃效果');
-        const previous = this.liquidGlass;
-        try {
-          await this.setLiquidGlass(value);
-          const bridge = await waitForBridge();
-          const result = payloadOf(await bridge.apiPost('ui-settings/save', { ui_liquid_glass: value }));
-          if (result.saved !== true) throw new Error('服务器未确认保存');
-          this.statusText = value ? '已开启液态玻璃效果' : '已切换为简洁样式';
-          this.saveState = 'ok';
-        } catch (e) {
-          await this.setLiquidGlass(previous).catch(() => {});
-          throw e;
-        }
-      } catch (e) {
-        this.statusText = `切换样式失败：${e.message || e}`;
-        this.saveState = 'error';
-      } finally {
-        // :checked is a one-way binding; keep the control in step with the real state.
-        target.checked = this.liquidGlass;
-      }
-    },
-    async initGlass() {
-      if (!window.customElements || !this.liquidGlass || !supportsWebGL2()) return;
-      const registered = await Promise.race([
-        customElements.whenDefined('liquid-glass').then(() => true),
-        new Promise(resolve => setTimeout(() => resolve(false), 8000))
-      ]);
-      if (!registered || !this.liquidGlass) return;
-      const nav = document.getElementById('glassNav');
-      const slider = document.getElementById('thresholdGlass');
-      const ring = document.getElementById('decisionRing');
-      const ordinarySelect = document.getElementById('ordinarySelectGlass');
-      const ordinaryClear = document.getElementById('ordinaryClearGlass');
-      const mcpSelect = document.getElementById('mcpSelectGlass');
-      const mcpClear = document.getElementById('mcpClearGlass');
-      const subagentSelect = document.getElementById('subagentSelectGlass');
-      const subagentClear = document.getElementById('subagentClearGlass');
-      const skillSelect = document.getElementById('skillSelectGlass');
-      const skillClear = document.getElementById('skillClearGlass');
-      if (!nav?.setTabs || !slider?.setState || !ring?.setState || !ordinarySelect?.setButtons || !ordinaryClear?.setButtons || !mcpSelect?.setButtons || !mcpClear?.setButtons || !subagentSelect?.setButtons || !subagentClear?.setButtons || !skillSelect?.setButtons || !skillClear?.setButtons) return;
-      if (this._navMedia && this._navLabelChange) this._navMedia.removeEventListener('change', this._navLabelChange);
-      const navMedia = window.matchMedia('(max-width:600px)');
-      const updateNavLabels = () => { nav.setTabs([[
-        {label:navMedia.matches ? '能力决策' : 'Tool/MCP/Skill/SubAgent 决策', icon:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', viewport:24},
-        {label:'主动对话', icon:'M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z', viewport:24},
-        {label:'对话流增强', icon:'M22.7 19l-9.1-9.1a6 6 0 0 0-7.7-7.7l3.8 3.8-3.7 3.7-3.8-3.8a6 6 0 0 0 7.7 7.7l9.1 9.1z', viewport:24}
-      ]]); this.syncGlassNav(); };
-      this._navMedia=navMedia; this._navLabelChange=updateNavLabels;
-      navMedia.addEventListener('change',updateNavLabels);
-      updateNavLabels();
-      nav.addEventListener('lg-statechange', e => {
-        const index = e.detail?.selectedTab;
-        if (!nav.dataset.syncing && Number.isInteger(index) && this.tabs[index]) this.activeTab = this.tabs[index].id;
-      });
-      slider.addEventListener('lg-statechange', e => {
-        const value = e.detail?.sliderValue;
-        if (!slider.dataset.syncing && Number.isFinite(value)) this.form.tool_noul_threshold = Math.round(Math.max(0, Math.min(100, value))) / 100;
-      });
-      ring.addEventListener('lg-statechange', e => {
-        const value = e.detail?.ringProgressValue;
-        if (!ring.dataset.syncing && Number.isFinite(value)) this.form.tool_noul_threshold = Math.round(Math.max(0, Math.min(100, value))) / 100;
-      });
-      // Goose rasterizes button labels into a canvas. Keep its liquid
-      // shape as the backdrop, but put the actual labels in native HTML
-      // buttons so Chinese glyphs stay sharp on every screen density.
-      // NBSPs make each hidden Goose shape fill its half-row container, so
-      // the rows must be visible before they are measured.
-      this.glassReady = true;
-      await nextTick();
-      const blankGlassLabel = el => {
-        const measure = document.createElement('canvas').getContext('2d');
-        if (measure) measure.font = '400 15px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Arial, sans-serif';
-        const spaceWidth = Math.max(1, measure?.measureText('\u00a0').width || 4);
-        const targetWidth = Math.max(120, el.clientWidth - 10);
-        const count = Math.max(1, Math.ceil((targetWidth - 32) / spaceWidth));
-        return '\u00a0'.repeat(count);
-      };
-      ordinarySelect.setButtons([{id:'select-tools', label:blankGlassLabel(ordinarySelect), style:'blue'}]);
-      ordinaryClear.setButtons([{id:'clear-tools', label:blankGlassLabel(ordinaryClear), style:'purple'}]);
-      mcpSelect.setButtons([{id:'select-mcp', label:blankGlassLabel(mcpSelect), style:'blue'}]);
-      mcpClear.setButtons([{id:'clear-mcp', label:blankGlassLabel(mcpClear), style:'purple'}]);
-      subagentSelect.setButtons([{id:'select-subagents', label:blankGlassLabel(subagentSelect), style:'blue'}]);
-      subagentClear.setButtons([{id:'clear-subagents', label:blankGlassLabel(subagentClear), style:'purple'}]);
-      skillSelect.setButtons([{id:'select-skills', label:blankGlassLabel(skillSelect), style:'blue'}]);
-      skillClear.setButtons([{id:'clear-skills', label:blankGlassLabel(skillClear), style:'purple'}]);
-      this.syncThresholdGlass();
-      this.syncDecisionRing();
-      this.syncGlassNav();
-    },
     keepList(tool) { return tool.handoff ? this.selectedKeepSubagents : (tool.mcp ? this.selectedKeepMcp : (tool.skill ? this.selectedKeepSkills : this.selectedKeep)); },
     recommendList(tool) { return tool.handoff ? this.selectedRecommendSubagents : (tool.mcp ? this.selectedRecommendMcp : (tool.skill ? this.selectedRecommendSkills : this.selectedRecommend)); },
     isKept(name, handoff = false, mcp = false, skill = false) { return (handoff ? this.selectedKeepSubagents : (mcp ? this.selectedKeepMcp : (skill ? this.selectedKeepSkills : this.selectedKeep))).includes(name); },
@@ -973,7 +779,12 @@ const app = createApp({
       try {
         const activeBridge = await waitForBridge();
         // Follow the dashboard's light/dark theme (style.css reads html[data-theme]).
-        const applyTheme = context => { if (typeof context?.isDark === 'boolean') document.documentElement.dataset.theme = context.isDark ? 'dark' : 'light'; };
+        const applyTheme = context => {
+          if (typeof context?.isDark !== 'boolean') return;
+          document.documentElement.dataset.theme = context.isDark ? 'dark' : 'light';
+          // The detailed network graph copies colours when it renders.
+          window.__decisionNetworkRestyle?.();
+        };
         applyTheme(await activeBridge.ready());
         this._offContext = activeBridge.onContext?.(applyTheme);
         const [rawToolData, rawSettings, rawLife] = await Promise.all([activeBridge.apiGet('tools'), activeBridge.apiGet('settings'), activeBridge.apiGet('life')]);
@@ -1000,8 +811,7 @@ const app = createApp({
         this.form.decision_pre_prompt = hasOwn(settings, 'decision_pre_prompt') ? String(settings.decision_pre_prompt ?? '') : DEFAULT_DECISION_PROMPT; this.form.main_llm_post_prompt = hasOwn(settings, 'main_llm_post_prompt') ? String(settings.main_llm_post_prompt ?? '') : DEFAULT_MAIN_PROMPT;
         this.form.proactive = {...defaults, ...(settings.proactive || {})}; this.form.proactive.proactive_whitelist = (settings.proactive?.proactive_whitelist || []).join('\n'); this.form.proactive.direct_reply_prefixes = (settings.proactive?.direct_reply_prefixes || ['/', '@']).join(', ');
         const incoming = settings.dialogue_enhancement || {}; this.form.dialogue_enhancement = {...this.form.dialogue_enhancement, ...incoming}; this.form.dialogue_enhancement.conversation_flow_scope = (incoming.conversation_flow_scope || []).join('\n'); this.form.dialogue_enhancement.disable_group_at_bot_wake_group_ids = (incoming.disable_group_at_bot_wake_group_ids || []).join('\n'); this.form.dialogue_enhancement.disable_group_reply_to_bot_wake_group_ids = (incoming.disable_group_reply_to_bot_wake_group_ids || []).join('\n'); this.form.dialogue_enhancement.output_scope = (incoming.output_scope || []).join('\n'); if (incoming.output_pipeline) this.form.dialogue_enhancement.output_pipeline = incoming.output_pipeline;
-        this.toolsEnabledValue = settings.tools_subagents_decision_enabled !== false; this.proactiveEnabledValue = settings.proactive_reply_enabled === true; this.flowEnabledValue = settings.conversation_flow_enabled !== false; this.loaded = true; this.statusText = `已加载 ${this.tools.length} 个能力`; this.syncThresholdGlass();
-        this.applySavedGlass(settings.ui_liquid_glass);
+        this.toolsEnabledValue = settings.tools_subagents_decision_enabled !== false; this.proactiveEnabledValue = settings.proactive_reply_enabled === true; this.flowEnabledValue = settings.conversation_flow_enabled !== false; this.loaded = true; this.statusText = `已加载 ${this.tools.length} 个能力`;
         await this.refreshOptions();
         await this.loadBillingOptions();
         const personaId = String(this.appearancePersonaId || this.lifeConfig?.appearance_settings?.persona_id || '').trim();
@@ -1021,11 +831,9 @@ const app = createApp({
   },
   watch: {
     lifeUmo() { this.lifeTaskDraft={id:'',note:'',runAt:'',originalRunAt:'',originalLocalAt:''}; this.lifeInspection={}; this.appearanceImages=[]; this.appearanceDescription=''; this.appearancePersona=''; this.appearancePersonaId=''; this.personaSearch=''; this.lifeInspectTask=''; this.lifeAppliedTask=''; },
-    lifeTasks: {deep:true, handler(tasks) { for (const [id,task] of Object.entries(tasks).reverse()) { if (task.umo !== this.lifeUmo.trim() || task.state !== 'done') continue; const inspection=task.inspection || (task.action === 'inspect' ? task.result : null); if (inspection) { if (id !== this.lifeAppliedTask) { this.lifeAppliedTask=id; this.lifeInspection=inspection; this.appearancePersona=inspection.persona_id || this.appearancePersona; if (inspection.persona_id && inspection.persona_id !== this.appearancePersonaId) { this.appearancePersonaId=inspection.persona_id; this.personaSearch=inspection.persona_id; this.loadAppearance(inspection.persona_id); } } break; } } }},
-    'form.tool_noul_threshold'() { this.syncThresholdGlass(); this.syncDecisionRing(); },
-    activeTab() { this.syncGlassNav(); }
+    lifeTasks: {deep:true, handler(tasks) { for (const [id,task] of Object.entries(tasks).reverse()) { if (task.umo !== this.lifeUmo.trim() || task.state !== 'done') continue; const inspection=task.inspection || (task.action === 'inspect' ? task.result : null); if (inspection) { if (id !== this.lifeAppliedTask) { this.lifeAppliedTask=id; this.lifeInspection=inspection; this.appearancePersona=inspection.persona_id || this.appearancePersona; if (inspection.persona_id && inspection.persona_id !== this.appearancePersonaId) { this.appearancePersonaId=inspection.persona_id; this.personaSearch=inspection.persona_id; this.loadAppearance(inspection.persona_id); } } break; } } }}
   },
-  beforeUnmount() { if (this.lifePoll) clearTimeout(this.lifePoll); this.releaseGlass(); if (typeof this._offContext === 'function') this._offContext(); },
+  beforeUnmount() { if (this.lifePoll) clearTimeout(this.lifePoll); if (typeof this._offContext === 'function') this._offContext(); },
   mounted() { this.load(); }
 });
 app.component('life-duration', {
@@ -1042,6 +850,4 @@ app.component('life-settings', {
   },
   template: `<div class="life-setting-fields"><template v-for="(node,key) in schema" :key="key"><details v-if="node.type === 'object'"><summary>{{ label(node.description || key) }}</summary><life-settings :schema="node.items" :value="value[key]" :providers="providers"></life-settings></details><div v-else-if="node.type === 'bool'" class="switch-row"><div class="switch-copy"><strong>{{ label(node.description || key) }}</strong><small v-if="node.hint">{{ node.hint }}</small></div><label class="switch"><input type="checkbox" :aria-label="label(node.description || key)" v-model="value[key]"><span class="switch-track"></span></label></div><div v-else class="field"><label>{{ label(node.description || key) }}</label><life-duration v-if="node.durationUnit" :model-value="value[key]" :base="node.durationUnit" :label="label(node.description || key)" @update:model-value="value[key]=$event"></life-duration><div v-else-if="node.percentage" class="life-percent"><input type="number" min="0" max="100" step="0.1" :aria-label="label(node.description || key)" :value="Number((Number(value[key])*100).toFixed(6))" @input="value[key]=Number($event.target.value)/100"><span>%</span></div><select :aria-label="label(node.description || key)" v-else-if="key.includes('llm_provider')" v-model="value[key]"><option value="">{{ key === 'schedule_llm_provider' ? '沿用 AstrBot 默认模型' : '沿用当前会话模型' }}</option><option v-for="provider in providers" :key="provider.id" :value="provider.id">{{ provider.name || provider.id }}</option><option v-if="value[key] && !providers.some(p=>p.id === value[key])" :value="value[key]">{{ value[key] }}</option></select><select :aria-label="label(node.description || key)" v-else-if="node.options" v-model="value[key]"><option v-for="(option,idx) in node.options" :key="option" :value="option">{{ node.labels?.[idx] || option }}</option></select><textarea :aria-label="label(node.description || key)" v-else-if="node.type === 'list'" :value="(value[key] || []).join(String.fromCharCode(10))" @input="set(key,node,$event.target.value)" class="list-editor" placeholder="每行一个"></textarea><textarea :aria-label="label(node.description || key)" v-else-if="node.type === 'text' || String(value[key] || '').length > 120" :value="value[key]" @input="set(key,node,$event.target.value)" spellcheck="false"></textarea><input v-else :aria-label="label(node.description || key)" :type="['int','float'].includes(node.type) ? 'number' : 'text'" :step="node.type === 'float' ? '0.01' : '1'" :value="value[key]" @input="set(key,node,$event.target.value)"><p v-if="node.hint" class="hint">{{ node.hint }}</p></div></template></div>`
 });
-// <liquid-glass> is a Web Component provided by the optional vendor library.
-app.config.compilerOptions.isCustomElement = tag => tag === 'liquid-glass';
 app.mount('#app');

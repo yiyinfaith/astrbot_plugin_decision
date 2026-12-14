@@ -1,19 +1,9 @@
-/* Generated from pages/network/style.css, scoped to #network-shell and re-themed
-   to the dashboard's dark liquid-glass look. Regenerate with output/_scope_css.py. */
+/* Detailed personal network view, scoped to #network-shell. Colours that follow
+   the light/dark theme are set on #network-shell in style.css. */
 
 #network-shell {
-  --bg: #0d1526;
-  --surface: #162137;
-  --surface-alt: #1d2a45;
-  --text: #e6efff;
-  --muted: #9fb2cf;
-  --border: #ffffff1f;
-  --accent: #7fb0ff;
-  --accent-strong: #a9c8ff;
-  --accent-soft: #7fb0ff26;
   --coral: #ff8f9c;
   --amber: #ffca7a;
-  --shadow: 0 18px 44px #02061773;
   display: block;
   color: var(--text);
   font-family: inherit;
@@ -859,7 +849,7 @@
 #network-shell .generation-settings,
 #network-shell .generation-preview { display: grid; }
 
-/* ---------------------------------------------------------------- glass theme */
+/* ---------------------------------------------------------------- embedded card */
 #network-shell .topbar,
 #network-shell .tabs,
 #network-shell .graph-toolbar,
@@ -868,29 +858,25 @@
 #network-shell .person-card,
 #network-shell dialog,
 #network-shell .search-field {
-  background: #ffffff0d;
+  background: var(--surface);
   border-color: var(--border);
-  backdrop-filter: blur(18px) saturate(1.4);
 }
 
-#network-shell .topbar { border: 1px solid var(--border); border-radius: 18px; }
-#network-shell .tabs { border-radius: 14px; margin-top: 12px; }
+#network-shell .topbar { border: 1px solid var(--border); border-radius: var(--radius); }
+#network-shell .tabs { border-radius: var(--radius); margin-top: 12px; }
 #network-shell .graph-toolbar,
-#network-shell .people-toolbar { border-radius: 14px; margin-top: 12px; }
-#network-shell .person-card { border-radius: 14px; }
-#network-shell .person-card:hover { background: #ffffff14; }
+#network-shell .people-toolbar { border-radius: var(--radius); margin-top: 12px; }
+#network-shell .person-card { border-radius: var(--radius); }
+#network-shell .person-card:hover { background: var(--surface-alt); }
 
 /* The standalone page sized the graph against the viewport; inside a card it
    must stay inside the card instead. */
 #network-shell .graph-workspace { height: min(70vh, 640px); min-height: 420px; }
-#network-shell #network-graph { background-color: #0b1224; }
-#network-shell .inspector { border-radius: 0 14px 14px 0; }
-#network-shell .people-grid { border-radius: 14px; }
-#network-shell dialog { backdrop-filter: blur(26px) saturate(1.5); }
-#network-shell .toast { backdrop-filter: blur(14px); }
+#network-shell .inspector { border-radius: 0 var(--radius) var(--radius) 0; }
+#network-shell .people-grid { border-radius: var(--radius); }
 
 @media (max-width: 900px) {
   #network-shell .graph-workspace { grid-template-columns: 1fr; height: auto; }
-  #network-shell .inspector { border-radius: 14px; margin-top: 12px; }
+  #network-shell .inspector { border-radius: var(--radius); margin-top: 12px; }
   #network-shell .people-grid { grid-template-columns: 1fr; }
 }

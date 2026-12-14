@@ -398,12 +398,6 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
             )
 
         self.context.register_web_api(
-            f"/{PLUGIN_NAME}/ui-settings/save",
-            self.page_save_ui_settings,
-            ["POST"],
-            "Save the plugin view display preference",
-        )
-        self.context.register_web_api(
             f"/{PLUGIN_NAME}/multimodal/models",
             self.page_multimodal_models,
             ["GET"],

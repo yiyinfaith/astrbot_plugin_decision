@@ -511,16 +511,10 @@ def test_builtin_decision_tool_is_default_keep_only_in_settings_page():
     assert "始终推荐给主 LLM" in page
     assert "tool.builtin" in page
     assert "builtin" in page
-    assert "#ba96ff" in page
-    assert "#6ce0bf" in page
     assert "origin_display" in page
     assert "Vue.createApp" not in page
     assert "createApp" in page
-    # The optional glass library is bundled and loaded on demand, never from a CDN.
-    assert "./vendor/liquid-glass.js" in page
-    assert "glass.goose" not in page and "unpkg.com" not in page
-    assert "setTabs" in page
-    assert "background: linear-gradient" in page
+    assert "unpkg.com" not in page
     assert "只负责结构化判断的 Decision Model" in page
     assert "当前场景需要根据用户请求选择合适的能力" in page
     assert "payloadOf" in page

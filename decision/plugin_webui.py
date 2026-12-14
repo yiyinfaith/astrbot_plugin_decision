@@ -228,22 +228,6 @@ class WebUIMixin:
             payload[ident] = entry
         return payload
 
-    async def page_save_ui_settings(self):
-        """Save only the display preference; every other stored value is kept as is."""
-
-        from astrbot.api.web import error_response, json_response, request
-
-        payload = await request.json(default={})
-        value = payload.get("ui_liquid_glass") if isinstance(payload, Mapping) else None
-        if not isinstance(value, bool):
-            return error_response("ui_liquid_glass 必须是布尔值", status_code=400)
-        try:
-            self._save_detail_settings({**self._detail_settings, "ui_liquid_glass": value})
-        except SETTINGS_WRITE_ERRORS as exc:
-            logger.error("Decision Engine could not save the view preference: %s", _safe_error(exc))
-            return error_response(f"保存失败：{_safe_error(exc)}", status_code=500)
-        return json_response({"saved": True, "ui_liquid_glass": value})
-
     async def page_multimodal_models(self):
         """List the providers the multi-modal understanding can use."""
 
@@ -782,7 +766,6 @@ class WebUIMixin:
                 ),
                 "proactive_reply_enabled": self._bool("proactive_reply_enabled", False),
                 "conversation_flow_enabled": self._bool("conversation_flow_enabled", True),
-                "ui_liquid_glass": self._setting("ui_liquid_glass", False) is True,
                 "proactive": proactive,
                 "dialogue_enhancement": self._output_page_settings(),
             }

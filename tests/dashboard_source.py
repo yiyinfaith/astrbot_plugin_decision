@@ -12,11 +12,11 @@ def dashboard_markup() -> str:
 
 
 def dashboard_source() -> str:
-    """Template, the Vue application script and both themes (default and liquid glass)."""
+    """Template, the Vue application script and the stylesheet."""
 
     parts = [dashboard_markup()]
     parts += [
         (DASHBOARD / name).read_text(encoding="utf-8")
-        for name in ("app.js", "style.css", "liquid.css")
+        for name in ("app.js", "style.css")
     ]
     return "\n".join(parts)

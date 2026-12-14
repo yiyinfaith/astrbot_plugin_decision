@@ -407,8 +407,7 @@ def test_dashboard_exposes_presets_usage_and_new_fields():
         "weather_settings",
     ):
         assert key in workspace
-    for css in ("style.css", "liquid.css"):
-        assert ".usage-table" in (root / css).read_text(encoding="utf-8")
+    assert ".usage-table" in (root / "style.css").read_text(encoding="utf-8")
 
 
 def test_normal_preset_matches_the_plugin_defaults():
