@@ -1085,6 +1085,30 @@ async def test_dynamic_tools_have_real_plugin_ownership(native, tmp_path, monkey
         star_map.update(map_before)
 
 
+def test_multimodal_tools_belong_to_the_plugin(monkeypatch):
+    import importlib.util
+
+    name = "data.plugins.astrbot_plugin_decision.decision.multimodal.tools"
+    spec = importlib.util.spec_from_file_location(
+        name, Path(__file__).parents[1] / "decision/multimodal/tools.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    tools = []
+    context = SimpleNamespace(
+        provider_manager=SimpleNamespace(
+            llm_tools=SimpleNamespace(func_list=tools, remove_func=lambda _name: None)
+        )
+    )
+    for tool in module.build_tools(object(), ("image", "video", "audio", "file")):
+        Context.add_llm_tools(context, tool)
+    assert len(tools) == 5
+    assert {tool.handler_module_path.rsplit(".", 1)[0] for tool in tools} == {
+        "data.plugins.astrbot_plugin_decision"
+    }
+
+
 @pytest.mark.asyncio
 async def test_native_cached_state_injection_preserves_other_prompts(native):
     from astrbot.core.provider.entities import ProviderRequest

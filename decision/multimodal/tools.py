@@ -129,6 +129,13 @@ def build_tools(runtime: Any, kinds: tuple[str, ...]) -> list[Any]:
 
     from astrbot.api import FunctionTool
 
+    class MultimodalFunctionTool(FunctionTool):
+        """AstrBot resolves the owning plugin from the tool class's module.
+
+        A bare ``FunctionTool`` would belong to the core, so disabling, removing or
+        reloading this plugin would leave the tools behind.
+        """
+
     specs = (
         ("understand_image", "image", "理解当前会话中的图片。动图会按帧序列理解动画过程。"),
         (
@@ -150,7 +157,7 @@ def build_tools(runtime: Any, kinds: tuple[str, ...]) -> list[Any]:
         if kind not in kinds:
             continue
         tools.append(
-            FunctionTool(
+            MultimodalFunctionTool(
                 name=name,
                 description=description,
                 parameters=_schema(kind),
@@ -160,7 +167,7 @@ def build_tools(runtime: Any, kinds: tuple[str, ...]) -> list[Any]:
     if "video" in kinds:
         name, kind, description = segment
         tools.append(
-            FunctionTool(
+            MultimodalFunctionTool(
                 name=name,
                 description=description,
                 parameters=SEGMENT_SCHEMA,
