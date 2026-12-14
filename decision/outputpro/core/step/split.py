@@ -147,6 +147,13 @@ class TextTokenizer:
             priority = min(priority, self.split_priority.get(ch, 10**9))
         return priority
 
+    @staticmethod
+    def _is_apostrophe(text: str, index: int) -> bool:
+        if index == 0 or index + 1 >= len(text):
+            return False
+        prev, next_ = text[index - 1], text[index + 1]
+        return prev.isascii() and prev.isalnum() and next_.isascii() and next_.isalnum()
+
     # tokenize（核心）
     def tokenize(self, text: str) -> Iterator[Token]:
         # 先保护 Kaomoji
@@ -168,6 +175,12 @@ class TextTokenizer:
                     buf += ch
                     i += 1
                     continue
+
+            # 英文撇号（don't、it's）不是引号
+            if ch == "'" and self._is_apostrophe(text, i):
+                buf += ch
+                i += 1
+                continue
 
             # 引号处理
             if ch in self.quote_chars:
@@ -253,6 +266,13 @@ class SegmentBuilder:
 
     def finalize(self):
         self.flush()
+        if self.pending_prefix:
+            # At/Reply after the last text: keep it on the final segment.
+            if self.segments:
+                self.segments[-1].extend(self.pending_prefix)
+            else:
+                self.segments.append(Segment(list(self.pending_prefix)))
+            self.pending_prefix.clear()
         return self.segments
 
 

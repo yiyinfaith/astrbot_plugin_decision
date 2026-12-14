@@ -24,7 +24,7 @@ class ErrorStep(BaseStep):
         在文本中查找是否包含任一报错关键词，返回第一个匹配的关键词
         """
         for word in self.cfg.keywords:
-            if word in text:
+            if word and word in text:
                 return word
         return None
 

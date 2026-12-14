@@ -44,6 +44,9 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 const t = (key) => uiText[key] || key;
 const esc = (value) => String(value ?? "").replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char]);
 const splitList = (value) => value.split(/[，,\n]/).map((item) => item.trim()).filter(Boolean);
+// Multi-line boxes show one entry per line. Splitting them on commas as well
+// would cut a stored sentence such as "养了一只猫，叫咪咪" in two on every save.
+const splitLines = (value) => value.split("\n").map((item) => item.trim()).filter(Boolean);
 const byId = (id) => state.network.characters.find((item) => item.id === id);
 const aliasNames = (character) => (character.alias_usages || []).map((item) => item.alias);
 const eventParticipants = (item) => (item.participant_ids || []).map((id) => byId(id)?.name || "?").join("、");
@@ -506,8 +509,8 @@ function renderGenerationCharacters() {
         <label><span>别名</span><input data-generation-list="aliases" value="${esc((item.aliases || []).join("，"))}" /></label>
         <label class="full"><span>身份简介</span><textarea data-generation-field="bio" maxlength="4000">${esc(item.bio || "")}</textarea></label>
         <label class="full"><span>性格</span><textarea data-generation-field="personality" maxlength="4000">${esc(item.personality || "")}</textarea></label>
-        <label><span>偏好</span><textarea data-generation-list="preferences">${esc((item.preferences || []).join("\n"))}</textarea></label>
-        <label><span>重要事实</span><textarea data-generation-list="facts">${esc((item.facts || []).join("\n"))}</textarea></label>
+        <label><span>偏好</span><textarea data-generation-list="preferences" placeholder="每行一条">${esc((item.preferences || []).join("\n"))}</textarea></label>
+        <label><span>重要事实</span><textarea data-generation-list="facts" placeholder="每行一条">${esc((item.facts || []).join("\n"))}</textarea></label>
       </div>
     </details>`;
   }).join("");
@@ -535,7 +538,7 @@ function renderGenerationCharacters() {
     });
     element.querySelectorAll("[data-generation-list]").forEach((input) => {
       input.oninput = () => {
-        state.generation.draft.characters[index][input.dataset.generationList] = splitList(input.value);
+        state.generation.draft.characters[index][input.dataset.generationList] = input.tagName === "TEXTAREA" ? splitLines(input.value) : splitList(input.value);
         updateGenerationRawFromDraft();
       };
     });
@@ -856,7 +859,7 @@ function bindEvents() {
         .filter((item) => item.alias)
         .sort((left, right) => right.use_count - left.use_count || left.alias.localeCompare(right.alias, "zh-CN")),
       bio: $("#character-bio").value.trim(), personality: $("#character-personality").value.trim(),
-      preferences: splitList($("#character-preferences").value), facts: splitList($("#character-facts").value),
+      preferences: splitLines($("#character-preferences").value), facts: splitLines($("#character-facts").value),
       notes: $("#character-notes").value.trim(),
     };
     try { await bridge.apiPost("network/character/save", payload); $("#character-dialog").close(); toast(t("saved")); await loadNetwork(); }

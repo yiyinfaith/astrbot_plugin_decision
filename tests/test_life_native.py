@@ -1676,3 +1676,79 @@ async def test_random_weather_reaches_proactive_prompt_and_state(native, monkeyp
     assert "当前" in json.dumps(
         native.owner._evaluate.call_args.kwargs["state"], ensure_ascii=False
     )
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_recheck_is_not_replaced_by_a_full_idle_interval(native):
+    runtime = native.runtime
+    persona = PersonaContext(id="alice", prompt="")
+    runtime._ensure_plan_for_umo = AsyncMock(return_value=(persona, None))
+    runtime._attempt_unsolicited = AsyncMock(return_value=(False, "quiet hours"))
+    runtime._schedule_idle = MagicMock()
+    await runtime._run_idle(UMO)
+    run_at = runtime._schedule_idle.call_args.kwargs["run_at"]
+    assert timedelta(minutes=29) < run_at - runtime._now() <= timedelta(minutes=30)
+
+
+@pytest.mark.asyncio
+async def test_agent_that_never_reported_done_does_not_block_the_chat(native):
+    """A request stopped by another plugin has no on_agent_done."""
+
+    runtime = native.runtime
+    await runtime.mark_agent_active(native.event, None)
+    umo = native.event.unified_msg_origin
+    assert runtime._agent_is_active(umo)
+    now = runtime._now()
+    runtime._now = lambda: now + timedelta(hours=2)
+    assert not runtime._agent_is_active(umo)
+    assert umo not in runtime._active_agent_counts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["“”", "  ", "\n「」\n", None])
+async def test_empty_persona_notice_falls_back_to_the_template(native, answer):
+    runtime = native.runtime
+    runtime.reply_delay_policy = SimpleNamespace(
+        notification=lambda decision: "模板", notification_style="persona"
+    )
+    runtime.temporal = SimpleNamespace(model=AsyncMock(return_value=answer))
+    item = TimelineItem(id="a", start="00:00", end="24:00", activity="开会", availability="low")
+    decision = SimpleNamespace(delay_seconds=60)
+    persona = PersonaContext(id="alice", prompt="")
+    assert await runtime._reply_delay_notice(native.event, persona, item, decision) == "模板"
+
+
+@pytest.mark.asyncio
+async def test_completed_events_are_recorded_once_and_survive_plan_changes(native):
+    runtime = native.runtime
+    yesterday = runtime._now().date() - timedelta(days=1)
+    plan = replace(
+        next(iter(runtime.storage.plans.values())),
+        date=yesterday.isoformat(),
+        timeline=(
+            TimelineItem(id="a", start="00:00", end="08:00", activity="睡觉", availability="low"),
+            TimelineItem(
+                id="t", start="08:00", end="09:00", activity="早餐", availability="high",
+                participant_ids=("friend",),
+            ),
+            TimelineItem(id="b", start="09:00", end="24:00", activity="看书", availability="high"),
+        ),
+    )
+    key = runtime.storage.plan_key(plan.date, "alice")
+    runtime.storage.plans[key] = plan
+    calls = []
+
+    async def record(persona_id, **kwargs):
+        calls.append(kwargs)
+        # Another task stores a plan while this one waits.
+        runtime.storage.plans["other" + str(len(calls))] = replace(plan, persona_id="bob")
+
+    runtime.config["personal_network_integration"].update(
+        enable=True, record_completed_events=True
+    )
+    runtime._personal_network_plugin = lambda: SimpleNamespace(
+        record_life_event_from_plugin=record
+    )
+    for _ in range(2):
+        await runtime._record_completed_personal_network_events("alice", runtime._now())
+    assert [call["summary"] for call in calls] == ["早餐"]

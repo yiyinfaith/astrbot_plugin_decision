@@ -36,15 +36,17 @@ def explicit_feedback(text):
     # to the model's preference tool, using the actual message as evidence.
     if re.search(r"(?:恢复|重新开始|继续)(?:主动)?(?:联系|找我|聊天|发消息)", text):
         return "resume"
-    if re.search(r"(?:别再|不要再|停止|暂停|别)(?:主动)?(?:找我|联系我|给我发|发消息|主动)", text):
+    if re.search(r"(?:别再|不要再|停止|暂停|(?<![特区差分告个级类识辨])别)(?:主动)?(?:找我|联系我|给我发|发消息|主动)", text):
         return "pause"
     if re.search(
-        r"(?:太吵|太烦|少(?:一点|点)?(?:主动)?(?:找我|联系|发消息)|主动.{0,8}太频繁|别.{0,4}这么频繁)",
+        r"(?:太吵|太烦|(?<![很太么越至多])少(?:一点|点)?(?:主动)?(?:找我|联系|发消息)|主动.{0,8}太频繁|别.{0,4}这么频繁)",
         text,
     ):
         return "less"
     if re.search(
-        r"(?:多(?:一点|点)?(?:主动)?(?:找我|联系|发消息)|主动.{0,8}太少|怎么.{0,6}不找我)", text
+        r"(?:多(?:一点|点)?(?:主动)?(?:找我|联系|发消息)|主动.{0,8}太少|怎么.{0,6}不找我"
+        r"|(?:你|怎么|最近).{0,6}(?:很|太|这么|那么|越来越)少(?:主动)?(?:找我|联系我|给我发))",
+        text,
     ):
         return "more"
     return ""
@@ -484,7 +486,9 @@ class ContactControl:
             data = self.profile(db, umo, persona, now)
             if targeted:
                 data["last_incoming"] = now.timestamp()
-                if data.get("last_sent", 0):
+                # Only the first answer to a proactive message is a response time;
+                # later chat would otherwise count as ever slower replies.
+                if data.get("awaiting") and data.get("last_sent", 0):
                     latency = max(0.0, now.timestamp() - float(data["last_sent"]))
                     last_sample_at = float(data.get("response_last_at", 0) or 0)
                     history_days = max(1, int(self.humanization.get("rhythm_history_days", 30)))

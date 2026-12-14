@@ -208,8 +208,8 @@ class SplitConfig(ConfigNode):
         self.split_re = re.compile(self._split_pattern)
         self.split_priority = self._build_split_priority()
         # 段尾标点清理正则
-        if self.tail_punc:
-            chars = re.escape("".join(self.tail_punc))
+        chars = re.escape("".join(map(str, self.tail_punc or [])))
+        if chars:
             self.tail_punc_re = re.compile(f"[{chars}]+$")
         else:
             self.tail_punc_re = None

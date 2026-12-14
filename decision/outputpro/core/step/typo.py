@@ -6,6 +6,7 @@ import math
 import os
 import random
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 import jieba
@@ -17,6 +18,8 @@ from astrbot.core.message.components import BaseMessageComponent, Plain
 from ..config import PluginConfig
 from ..model import OutContext, StepName, StepResult
 from .base import BaseStep
+
+MAX_HOMOPHONE_COMBINATIONS = 20_000
 
 
 class ChineseTypoGenerator:
@@ -206,8 +209,20 @@ class ChineseTypoGenerator:
         min_word_freq = max(original_word_freq * 0.05, 50.0)
 
         homophones: list[tuple[str, float]] = []
-        for combo in itertools.product(*candidates):
-            new_word = "".join(combo)
+        new_words: Iterable[str]
+        if math.prod(map(len, candidates)) > MAX_HOMOPHONE_COMBINATIONS:
+            # Four common syllables give tens of millions of combinations; look
+            # through the dictionary instead of freezing the whole bot.
+            allowed = [set(chars) for chars in candidates]
+            new_words = [
+                known
+                for known in self.word_frequency
+                if len(known) == len(word)
+                and all(char in chars for char, chars in zip(known, allowed, strict=True))
+            ]
+        else:
+            new_words = ("".join(combo) for combo in itertools.product(*candidates))
+        for new_word in new_words:
             if new_word == word or new_word not in self.word_frequency:
                 continue
             new_word_freq = self.word_frequency[new_word]

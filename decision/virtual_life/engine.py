@@ -61,6 +61,9 @@ from .core.utils import (
 )
 from .core.window_schedule import proactive_window_offset_minutes
 
+# Longer than any real agent run; see VirtualLifeBase._agent_is_active.
+ACTIVE_AGENT_MAX_AGE = timedelta(hours=1)
+
 
 def temporary_text(text: str):
     part = TextPart(text=text)
@@ -105,6 +108,9 @@ class VirtualLifeBase:
         self._conversation_generations: dict[str, int] = {}
         self._conversation_activity_at: dict[str, datetime] = {}
         self._active_agent_counts: dict[str, int] = {}
+        self._active_agent_started: dict[str, datetime] = {}
+        # Schedule items already written to the personal network in this process.
+        self._recorded_network_events: set[tuple[str, str, str, str]] = set()
         self._agent_release_tasks: set[asyncio.Task] = set()
         self._window_retry_counts: dict[tuple[str, str, str], int] = {}
         self.renewal_attempts: dict[str, int] = {}
@@ -162,7 +168,16 @@ class VirtualLifeBase:
         return self._conversation_generations.get(umo, 0)
 
     def _agent_is_active(self, umo: str) -> bool:
-        return self._active_agent_counts.get(umo, 0) > 0
+        if self._active_agent_counts.get(umo, 0) <= 0:
+            return False
+        # A request another plugin stopped, or one whose model failed to start,
+        # never reports completion. Do not let it block the chat forever.
+        started = self._active_agent_started.get(umo)
+        if started is not None and self._now() - started > ACTIVE_AGENT_MAX_AGE:
+            self._active_agent_counts.pop(umo, None)
+            self._active_agent_started.pop(umo, None)
+            return False
+        return True
 
     def _proactive_context_is_current(self, umo: str, generation: int) -> bool:
         return not self._agent_is_active(umo) and self._conversation_generation(umo) == generation
@@ -184,6 +199,7 @@ class VirtualLifeBase:
             count = self._active_agent_counts.get(umo, 0)
             if count <= 1:
                 self._active_agent_counts.pop(umo, None)
+                self._active_agent_started.pop(umo, None)
                 if history_saved:
                     self._mark_conversation_activity(umo)
                     self._schedule_idle(umo)
@@ -368,7 +384,8 @@ class VirtualLifeBase:
         plugin = self._personal_network_plugin()
         if plugin is None:
             return
-        for plan in self.storage.plans.values():
+        # Copy first: other tasks may add or prune plans while this one awaits.
+        for plan in list(self.storage.plans.values()):
             if plan.persona_id != persona_id or plan.status != "ok":
                 continue
             plan_date = date.fromisoformat(plan.date)
@@ -387,9 +404,13 @@ class VirtualLifeBase:
                     )
                 if ended_at > now:
                     continue
+                source_key = f"{plan.date}:{item.id}"
                 summary = item.activity
                 if item.location:
                     summary += f"（地点：{item.location}）"
+                marker = (persona_id, source_key, summary, ",".join(item.participant_ids))
+                if marker in self._recorded_network_events:
+                    continue
                 try:
                     await plugin.record_life_event_from_plugin(
                         persona_id,
@@ -400,8 +421,9 @@ class VirtualLifeBase:
                         importance=50,
                         emotional_tone=plan.mood,
                         source="astrbot_plugin_decision",
-                        source_key=f"{plan.date}:{item.id}",
+                        source_key=source_key,
                     )
+                    self._recorded_network_events.add(marker)
                 except ValueError as exc:
                     logger.warning(
                         "[Virtual Life] Skipped Personal Network event: persona=%s item=%s error=%s",
@@ -1303,18 +1325,26 @@ class VirtualLifeBase:
             )
             return
 
-        if self.reply_delay_policy.should_notify(decision):
-            notification = await self._reply_delay_notice(event, persona, arrival_item, decision)
-            if notification:
+        try:
+            if self.reply_delay_policy.should_notify(decision):
                 try:
-                    await self.context.send_message(
-                        event.unified_msg_origin,
-                        MessageChain().message(notification),
+                    notification = await self._reply_delay_notice(
+                        event, persona, arrival_item, decision
                     )
+                    if notification:
+                        await self.context.send_message(
+                            event.unified_msg_origin,
+                            MessageChain().message(notification),
+                        )
                 except Exception:
                     logger.exception("[虚拟人生] 回复延迟提示发送失败")
 
-        messages = await self.reply_delay_coordinator.settle(batch, self._now())
+            messages = await self.reply_delay_coordinator.settle(batch, self._now())
+        except BaseException:
+            # Cancelled while waiting: an abandoned batch would keep swallowing
+            # every later message until its deadline.
+            await self.reply_delay_coordinator.discard(batch)
+            raise
         settled_at = self._now()
         event.set_extra("virtual_life_reply_delay_batch", batch)
         event.set_extra("virtual_life_reply_delay_messages", messages)
@@ -1394,8 +1424,8 @@ class VirtualLifeBase:
         except Exception as exc:
             logger.info("[虚拟人生] 人格口吻等待提示生成失败，改用模板：%s", str(exc)[:120])
             return fallback
-        text = text.strip().strip("\"'“”「」").splitlines()[0].strip() if text.strip() else ""
-        return text[:60] if text else fallback
+        lines = str(text or "").strip().strip("\"'“”「」").strip().splitlines()
+        return lines[0].strip()[:60] if lines else fallback
 
     @staticmethod
     def _message_media_urls(event: AstrMessageEvent, media_type: type) -> tuple[str, ...]:
@@ -1489,6 +1519,7 @@ class VirtualLifeBase:
     async def mark_agent_active(self, event: AstrMessageEvent, _run_context) -> None:
         umo = event.unified_msg_origin
         self._active_agent_counts[umo] = self._active_agent_counts.get(umo, 0) + 1
+        self._active_agent_started[umo] = self._now()
         self._mark_conversation_activity(umo)
 
     async def defer_agent_release(

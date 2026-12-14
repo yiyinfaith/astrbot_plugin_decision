@@ -1407,7 +1407,18 @@ class PersonalNetworkService:
         for relationship in payload["relationships"]:
             relationship.pop("interaction_stats", None)
         path = self.export_dir / f"{uuid.uuid4().hex}.json"
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        def write_export() -> None:
+            # Old downloads hold the whole network; keep them only briefly.
+            for old in self.export_dir.glob("*.json"):
+                try:
+                    if time.time() - old.stat().st_mtime > 3600:
+                        old.unlink()
+                except OSError:
+                    continue
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        await asyncio.to_thread(write_export)
         safe_name = "".join(char if char.isalnum() or char in "-_" else "_" for char in persona_id)
         return file_response(
             path,
@@ -1504,6 +1515,8 @@ class PersonalNetworkService:
                 uuid.UUID(str(item.get("id")))
             except (ValueError, TypeError, AttributeError) as exc:
                 raise ValueError("every identity requires a UUID") from exc
+            if not str(item.get("platform") or "") or not str(item.get("user_id") or ""):
+                raise ValueError("every identity requires a platform and user_id")
             if not isinstance(item.get("nicknames", []), list):
                 raise ValueError("identity nicknames must be a list")
             for nickname in item.get("nicknames", []):
@@ -1529,10 +1542,17 @@ class PersonalNetworkService:
                 raise ValueError("relationship references an unknown character")
             if item.get("status") not in VALID_RELATIONSHIP_STATUSES:
                 raise ValueError("relationship has an invalid status")
-            strength = int(item.get("strength", 0))
+            item["relation_type"] = str(item.get("relation_type") or "").strip()
+            if not item["relation_type"]:
+                raise ValueError("every relationship requires a type")
+            try:
+                strength = int(item.get("strength") or 0)
+                uuid.UUID(str(item.get("id")))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("every relationship requires a UUID and integer strength") from exc
             if strength < 0 or strength > 100:
                 raise ValueError("relationship strength is out of range")
-            uuid.UUID(str(item.get("id")))
+            item["strength"] = strength
         for item in payload["life_events"]:
             if not isinstance(item, dict):
                 raise ValueError("every life event must be an object")
@@ -1551,6 +1571,7 @@ class PersonalNetworkService:
             participant_ids = item.get("participant_ids", [])
             if (
                 not isinstance(participant_ids, list)
+                or any(not isinstance(character_id, str) for character_id in participant_ids)
                 or len(set(participant_ids)) < 2
                 or any(character_id not in character_ids for character_id in participant_ids)
             ):
@@ -1560,7 +1581,10 @@ class PersonalNetworkService:
                 or not str(item.get("summary") or "").strip()
             ):
                 raise ValueError("every life event requires a type and summary")
-            importance = int(item.get("importance", 50))
+            try:
+                importance = int(item.get("importance", 50))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("life event importance must be an integer") from exc
             if importance < 0 or importance > 100:
                 raise ValueError("life event importance is out of range")
         payload["schema_version"] = 4
@@ -1591,7 +1615,12 @@ class PersonalNetworkService:
         try:
             image = Image.open(io.BytesIO(raw))
             image.verify()
-        except (UnidentifiedImageError, OSError) as exc:
+        except (
+            UnidentifiedImageError,
+            OSError,
+            SyntaxError,
+            Image.DecompressionBombError,
+        ) as exc:
             raise ValueError("imported avatar is not a valid image") from exc
         return raw
 
@@ -1648,6 +1677,10 @@ class PersonalNetworkService:
             )
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             return error_response(str(exc))
+        except (AttributeError, KeyError, TypeError, RecursionError) as exc:
+            # A hand-edited file can hold any JSON type in any place.
+            logger.warning("人际网络导入文件结构无效：%s", type(exc).__name__)
+            return error_response("导入文件的结构无效，请使用本插件导出的文件")
 
     async def api_import_apply(self) -> Any:
         """Apply a previously validated import preview atomically."""
@@ -1674,3 +1707,6 @@ class PersonalNetworkService:
             return json_response({"imported": True, **result})
         except ValueError as exc:
             return error_response(str(exc))
+        except sqlite3.Error as exc:
+            logger.warning("人际网络导入写入失败：%s", exc)
+            return error_response("导入数据与现有数据冲突，未写入任何内容")

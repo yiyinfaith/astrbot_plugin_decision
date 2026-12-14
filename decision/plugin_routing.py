@@ -3,6 +3,8 @@
 # ruff: noqa: F403, F405
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from .input_enhancement.group_wake_suppression import WAKE_SUPPRESSED_EXTRA
 from .plugin_shared import *
 from .plugin_shared import _ON_DECORATING_RESULT, _safe_error  # noqa: F401
@@ -644,7 +646,10 @@ class RoutingMixin:
                     at_all = True
                 elif isinstance(component, At):
                     target = getattr(component, "qq", None) or getattr(component, "target", None)
-                    if str(target or "") == self_id:
+                    # OneBot reports @全体成员 as a plain At whose target is "all".
+                    if str(target or "").lower() == "all":
+                        at_all = True
+                    elif str(target or "") == self_id:
                         at_self = True
                 elif isinstance(component, Reply):
                     sender_id = str(
@@ -1538,9 +1543,12 @@ class RoutingMixin:
             try:
                 conv_mgr = getattr(self.context, "conversations", None) or self.context.conversation_manager
                 cid = await conv_mgr.get_curr_conversation_id(session)
-                conversation = await conv_mgr.get_conversation(
-                    session, cid
-                )
+                conversation = await conv_mgr.get_conversation(session, cid) if cid else None
+                if conversation is None:
+                    # A chat nobody has talked to the bot in yet has no
+                    # conversation; create it as AstrBot's own path does.
+                    cid = await conv_mgr.new_conversation(session, event.get_platform_id())
+                    conversation = await conv_mgr.get_conversation(session, cid)
             except Exception as exc:
                 self.proactive.cancel_reply(session, reply_token)
                 logger.debug(

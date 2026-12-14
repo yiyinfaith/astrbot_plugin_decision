@@ -55,7 +55,7 @@ class RecallStep(BaseStep):
         for seg in chain:
             if isinstance(seg, Plain):
                 for word in self.cfg.keywords:
-                    if word in seg.text:
+                    if word and word in seg.text:
                         logger.debug(f"包含敏感关键词：{word}")
                         return True
         return False

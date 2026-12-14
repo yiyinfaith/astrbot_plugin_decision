@@ -11,7 +11,7 @@ async function waitForBridge(timeoutMs = 5000) {
   if (!bridge) throw new Error('AstrBot 页面桥接未加载，请重新打开插件页面');
   return bridge;
 }
-const ASSET_VERSION = '0.4.20';
+const ASSET_VERSION = '0.4.21';
 const DEFAULT_DECISION_PROMPT = `你是一个只负责结构化判断的 Decision Model。
 请严格根据当前场景、用户请求和候选能力逐项判断。
 不要生成最终回答，不要执行工具，不要发明候选名称。`;

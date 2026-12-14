@@ -271,9 +271,7 @@ def normalize_life(value: Any) -> dict[str, Any]:
     billing_user = media["proactive_billing_user_id"].strip()
     billing_platform = media["proactive_billing_platform"].strip()
     if media["proactive_billing_mode"] == "fixed" and billing_user and not billing_platform:
-        # Keep the configuration editable while the runtime safely refuses a
-        # paid task until both parts of the explicit identity are present.
-        raise ValueError("固定计费账户的用户 ID 不能只包含空白字符")
+        raise ValueError("使用固定计费账户时，请同时选择该账户所在的平台")
     if len(billing_user) > 200 or len(billing_platform) > 100:
         raise ValueError("固定计费账户字段过长")
     if out["delivery_settings"]["sleep_exception_probability"] > 1:

@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,6 +74,7 @@ class DocumentIndex:
                 return [
                     block for block in self.blocks if start <= int(block.get("number", 0)) <= end
                 ]
+        exact = []
         hits = []
         for block in self.blocks:
             names = {
@@ -81,8 +82,13 @@ class DocumentIndex:
                 str(block.get("title", "")).lower(),
                 str(block.get("name", "")).lower(),
             }
+            # "章节 12" also covers "章节 12 表格", but never "章节 1".
+            if any(name == lowered or name.startswith(lowered + " ") for name in names):
+                exact.append(block)
             if any(name and (lowered in name or name in lowered) for name in names):
                 hits.append(block)
+        if exact:
+            return exact
         if hits:
             return hits
         digits = "".join(char for char in key if char.isdigit())
@@ -167,6 +173,17 @@ def _docx(path: Path, limit_chars: int) -> DocumentIndex:
     return index
 
 
+def _flat_shapes(shapes: Any, depth: int = 0) -> Iterator[Any]:
+    """Shapes in order, including those inside groups."""
+
+    for shape in shapes:
+        members = getattr(shape, "shapes", None)
+        if members is None:
+            yield shape
+        elif depth < 8:
+            yield from _flat_shapes(members, depth + 1)
+
+
 def _pptx(path: Path, limit_chars: int) -> DocumentIndex:
     from pptx import Presentation
 
@@ -178,7 +195,7 @@ def _pptx(path: Path, limit_chars: int) -> DocumentIndex:
         charts = 0
         pictures = 0
         title = ""
-        for shape in slide.shapes:
+        for shape in _flat_shapes(slide.shapes):
             name = type(shape).__name__
             if name == "Picture":
                 pictures += 1
@@ -209,9 +226,9 @@ def _pptx(path: Path, limit_chars: int) -> DocumentIndex:
                 # when no Office renderer is installed on the host.
                 try:
                     for series in chart.series:
-                        title = str(getattr(series, "name", "") or "")
+                        series_name = str(getattr(series, "name", "") or "")
                         values = ", ".join(str(value) for value in series.values)
-                        texts.append(f"[图表] {title}: {values}".strip())
+                        texts.append(f"[图表] {series_name}: {values}".strip())
                 except Exception:  # pragma: no cover - chart variants differ
                     pass
                 continue

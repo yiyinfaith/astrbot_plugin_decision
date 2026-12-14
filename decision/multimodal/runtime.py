@@ -35,6 +35,9 @@ from .media import extract_media, index_rows, is_local_file
 from .models import MediaIndexEntry, MediaRef, Understanding
 
 # Kinds the tools and the auto hook understand.
+# Newest media objects kept for tool follow-ups; older ones rebuild from the index.
+MAX_TRACKED_REFS = 2000
+
 KIND_LABELS = {"image": "图片", "video": "视频", "audio": "音频", "file": "文件"}
 
 PROMPTS = {
@@ -170,6 +173,8 @@ class MultimodalRuntime:
             logger.debug("Decision Engine 记录媒体索引失败：%s", str(exc)[:140])
         for ref in refs:
             self._by_urn[ref.urn] = ref
+        while len(self._by_urn) > MAX_TRACKED_REFS:
+            self._by_urn.pop(next(iter(self._by_urn)))
 
         if not auto_allowed:
             return refs
@@ -542,7 +547,6 @@ class MultimodalRuntime:
             await self.cache.put(item)
             return item
 
-        timeout = float(self._settings.int("mm_timeout_seconds"))
         attempts = max(0, self._settings.int("mm_retries")) + 1
         last_error = ""
         model_instruction = instruction
@@ -1842,11 +1846,15 @@ class MultimodalRuntime:
         lines = []
         used = 0
         for item in items:
-            block = item.render(limit=max(120, limit - used))
             if not item.ok:
                 continue
-            if used + len(block) > limit:
+            room = limit - used
+            if lines and room < 120:
                 break
+            block = item.render(limit=room)
+            if len(block) > room:
+                # render() limits the body only; keep its heading inside as well.
+                block = block[: max(0, room - 1)].rstrip() + "…"
             lines.append(block)
             used += len(block)
         if not lines:
@@ -1925,6 +1933,7 @@ class MultimodalRuntime:
                     with Image.open(local_candidate) as probe:
                         animated_content = (
                             bool(getattr(probe, "is_animated", False))
+                            and probe.format != "MPO"
                             and int(getattr(probe, "n_frames", 1) or 1) > 1
                         )
                     if not animated_content:
@@ -1963,6 +1972,7 @@ class MultimodalRuntime:
                     with Image.open(target) as image:
                         return (
                             bool(getattr(image, "is_animated", False))
+                            and image.format != "MPO"
                             and int(getattr(image, "n_frames", 1) or 1) > 1
                         )
 

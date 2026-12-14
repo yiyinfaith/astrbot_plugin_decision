@@ -394,6 +394,7 @@ class LifeRuntime(VirtualLifeBase):
         self._conversation_generations.clear()
         self._conversation_activity_at.clear()
         self._active_agent_counts.clear()
+        self._active_agent_started.clear()
         # Cancel deferred agent releases here: the base terminate() that would
         # otherwise do it only runs for a loaded runtime, after this point.
         release_tasks = tuple(self._agent_release_tasks)
@@ -516,6 +517,7 @@ class LifeRuntime(VirtualLifeBase):
             self.delivery_locks.pop(umo, None)
             self.observed.pop(umo, None)
             self._active_agent_counts.pop(umo, None)
+            self._active_agent_started.pop(umo, None)
             self._schedule_available_umos.discard(umo)
         if stale:
             logger.info(
@@ -739,6 +741,9 @@ class LifeRuntime(VirtualLifeBase):
                 run_at = self.contacts.next_active_at(umo, persona.id, self._now())
                 if run_at is not None:
                     run_at += timedelta(minutes=random.randint(3, 20))
+            elif reason == "quiet hours":
+                # Keep the promised re-check instead of a full idle interval.
+                run_at = self._now() + timedelta(minutes=30)
             self._schedule_idle(umo, run_at=run_at)
 
     def _quiet(self):

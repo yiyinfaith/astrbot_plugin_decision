@@ -153,7 +153,9 @@ def prepare_image(path: Path, settings: Any, workdir: Path) -> Prepared:
     edge = int(settings.int("mm_image_max_edge")) or DEFAULT_EDGE
 
     with Image.open(path) as image:
-        animated = bool(getattr(image, "is_animated", False))
+        # Phone photos with a gain map are MPO: a normal JPEG plus a second
+        # picture for HDR screens, not an animation.
+        animated = bool(getattr(image, "is_animated", False)) and image.format != "MPO"
         frames_total = int(getattr(image, "n_frames", 1) or 1)
         width, height = image.size
         if width * height > max_pixels:
@@ -167,7 +169,7 @@ def prepare_image(path: Path, settings: Any, workdir: Path) -> Prepared:
         if not animated or frames_total <= 1:
             # Still image: keep the original bytes when the provider accepts the
             # format, otherwise re-encode to PNG.
-            if image.format in {"PNG", "JPEG", "WEBP"}:
+            if image.format in {"PNG", "JPEG", "WEBP", "MPO"}:
                 prepared.images.append(str(path))
                 prepared.notes.append(f"静态图片 {image.format} {width}x{height}")
                 return prepared
@@ -443,9 +445,38 @@ async def probe_audio(path: Path) -> dict[str, Any]:
     return {"duration": max(0.0, duration)}
 
 
+def _is_silk(path: Path) -> bool:
+    """QQ and WeChat voice messages, whatever their file suffix says."""
+
+    try:
+        with path.open("rb") as stream:
+            return b"#!SILK" in stream.read(16)
+    except OSError:
+        return False
+
+
+async def _silk_to_wav(path: Path, workdir: Path) -> Path:
+    """FFmpeg has no SILK decoder; use the one AstrBot ships."""
+
+    target = workdir / "silk.wav"
+    try:
+        from astrbot.core.utils.tencent_record_helper import tencent_silk_to_wav
+
+        await tencent_silk_to_wav(str(path), str(target))
+    except Exception as exc:
+        raise ValueError(f"无法解码 QQ/微信语音（SILK）：{type(exc).__name__}") from exc
+    if not target.is_file():
+        raise ValueError("无法解码 QQ/微信语音（SILK）")
+    return target
+
+
 async def prepare_audio(path: Path, settings: Any, workdir: Path) -> Prepared:
     prepared = Prepared()
     _guard_size(path, int(settings.int("mm_max_file_mb")))
+    if _is_silk(path):
+        path = await _silk_to_wav(path, workdir)
+        prepared.temp_paths.append(str(path))
+        prepared.notes.append("QQ/微信语音已转换为 wav")
     info = await probe_audio(path)
     duration = float(info.get("duration") or 0)
     limit = float(settings.int("mm_audio_max_seconds"))
@@ -454,7 +485,11 @@ async def prepare_audio(path: Path, settings: Any, workdir: Path) -> Prepared:
     suffix = path.suffix.lower()
     segment = int(settings.int("mm_audio_segment_seconds")) or 0
     source = path
-    if suffix not in {".mp3", ".wav", ".m4a", ".ogg", ".flac"}:
+    accepted = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
+    if settings.bool("mm_gateway_openai_stream"):
+        # The OpenAI input_audio part only knows these two formats.
+        accepted = {".mp3", ".wav"}
+    if suffix not in accepted:
         converted = workdir / "audio.mp3"
         code, _, _ = await run_command(
             [
@@ -522,7 +557,18 @@ async def prepare_audio(path: Path, settings: Any, workdir: Path) -> Prepared:
 
 # ---------------------------------------------------------------------- files
 def _read_text_file(path: Path, limit: int) -> str:
-    for encoding in ("utf-8", "utf-8-sig", "gb18030", "latin-1"):
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(4)
+    except OSError as exc:
+        raise ValueError(f"无法读取文件：{exc}") from exc
+    encodings = ["utf-8-sig", "gb18030", "latin-1"]
+    # A byte order mark is decisive; UTF-32 LE starts with the UTF-16 LE mark.
+    if head in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
+        encodings.insert(0, "utf-32")
+    elif head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        encodings.insert(0, "utf-16")
+    for encoding in encodings:
         try:
             return path.read_text(encoding=encoding, errors="strict")[:limit]
         except (UnicodeDecodeError, LookupError):

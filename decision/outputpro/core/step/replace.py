@@ -35,6 +35,9 @@ class ReplaceStep(BaseStep):
 
                     raw_old, sep, raw_new = word.partition(" ")
                     old = self._unescape(raw_old)
+                    if not old:
+                        # A rule starting with a space has no text to look for.
+                        continue
 
                     if not sep:
                         new = self.cfg.default_new_word * len(old)

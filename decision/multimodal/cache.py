@@ -19,6 +19,9 @@ from .models import MediaIndexEntry, Understanding
 
 # How many recent media rows to remember per conversation.
 INDEX_PER_SESSION = 60
+# A failed analysis is remembered only long enough to stop a burst of repeats;
+# a timeout or an overloaded model must not answer for the next twelve hours.
+FAILURE_TTL_SECONDS = 120
 
 
 class MultimodalCache:
@@ -260,6 +263,9 @@ class MultimodalCache:
             item.created_at = item.created_at or now
             if self.ttl_seconds:
                 item.expires_at = item.created_at + self.ttl_seconds
+            if not item.ok:
+                limit = min(self.ttl_seconds or FAILURE_TTL_SECONDS, FAILURE_TTL_SECONDS)
+                item.expires_at = item.created_at + limit
             self._entries[item.key] = item
             self._prune(now)
             await self.save()

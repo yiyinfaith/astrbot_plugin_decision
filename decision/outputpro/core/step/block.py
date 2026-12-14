@@ -15,12 +15,13 @@ class BlockStep(BaseStep):
     # ================== 各类拦截 ==================
 
     async def _block_timeout(self, ctx: OutContext) -> StepResult | None:
-        if self.cfg.timeout > 0 and int(time.time()) - ctx.timestamp > self.cfg.timeout:
+        if self.cfg.timeout > 0 and ctx.timestamp > 0 and int(time.time()) - ctx.timestamp > self.cfg.timeout:
             ctx.event.set_result(ctx.event.plain_result(""))
             return StepResult(abort=True, msg=f"已拦截超时消息: {ctx.plain}")
 
     async def _block_reread(self, ctx: OutContext) -> StepResult | None:
-        if not self.cfg.block_reread:
+        # Image-only replies have no text; they are not repeats of each other.
+        if not self.cfg.block_reread or not ctx.plain.strip():
             return None
         if ctx.plain in ctx.group.bot_msgs:
             ctx.event.set_result(ctx.event.plain_result(""))
@@ -28,7 +29,7 @@ class BlockStep(BaseStep):
 
     async def _block_words(self, ctx: OutContext) -> StepResult | None:
         for word in self.cfg.block_words:
-            if word in ctx.plain:
+            if word and word in ctx.plain:
                 ctx.event.set_result(ctx.event.plain_result(""))
                 return StepResult(
                     abort=True,
@@ -47,7 +48,7 @@ class BlockStep(BaseStep):
             if result is not None:
                 return result
 
-        if ctx.is_llm:
+        if ctx.is_llm and ctx.plain.strip():
             ctx.group.bot_msgs.append(ctx.plain)
 
         return StepResult()

@@ -7,6 +7,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from astrbot.api import logger
+
 from .holiday_calendar import ChinaHolidayCalendar
 from .models import minute_of_day
 from .storage import JsonRepository
@@ -414,10 +416,20 @@ class LongTermTimelineStore:
             for item in weekly
             if not any(_overlap(item, special_item) for special_item in special)
         ]
-        fixed_events = sorted(weekly + special, key=lambda item: item["start"])
-        for index, event in enumerate(fixed_events):
-            if any(_overlap(event, other) for other in fixed_events[index + 1 :]):
-                raise ValueError(f"长期时间表固定事件冲突: {event['title']}")
+        # Saved stages may contain overlapping events. Keep the earliest one:
+        # failing here would leave the persona without any schedule that day.
+        fixed_events: list[dict[str, Any]] = []
+        for event in sorted(weekly + special, key=lambda item: item["start"]):
+            clash = next((item for item in fixed_events if _overlap(event, item)), None)
+            if clash is None:
+                fixed_events.append(event)
+            else:
+                logger.warning(
+                    "[虚拟人生] 长期时间表 %s 的「%s」与「%s」时间重叠，当天只保留后者",
+                    target.isoformat(),
+                    event["title"],
+                    clash["title"],
+                )
 
         constraints = list(stage.get("constraints", []))
         active_periods = []

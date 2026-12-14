@@ -207,7 +207,7 @@ class NetworkStorage:
             return []
         result: list[str] = []
         for item in value:
-            text = str(item).strip()
+            text = "" if item is None else str(item).strip()
             if text and text not in result:
                 result.append(text[:500])
             if len(result) >= limit:
@@ -745,6 +745,9 @@ class NetworkStorage:
             for raw in characters:
                 if not isinstance(raw, dict):
                     raise ValueError("each character must be an object")
+                # Models fill unused optional fields with null: that means "not
+                # provided", never "erase what is stored".
+                raw = {key: value for key, value in raw.items() if value is not None}
                 character_id = self._resolve_character(persona_id, raw, refs, sender)
                 ref = str(raw.get("ref") or "").strip()
                 if ref:
@@ -901,16 +904,7 @@ class NetworkStorage:
                 relation_type = str(raw.get("type") or "").strip()[:100]
                 if not relation_type:
                     raise ValueError("relationship type is required")
-                try:
-                    strength = int(raw.get("strength", 0))
-                except (TypeError, ValueError) as exc:
-                    raise ValueError("relationship strength must be an integer") from exc
-                if strength < 0 or strength > 100:
-                    raise ValueError("relationship strength must be between 0 and 100")
-                status = str(raw.get("status") or "active")
-                if status not in VALID_RELATIONSHIP_STATUSES:
-                    raise ValueError("invalid relationship status")
-                description = str(raw.get("description") or "")[:2000]
+                raw = {key: value for key, value in raw.items() if value is not None}
                 relationship_id = str(raw.get("id") or "").strip()
                 existing = None
                 if relationship_id:
@@ -927,21 +921,39 @@ class NetworkStorage:
                         (persona_id, source_id, target_id, relation_type),
                     ).fetchone()
                     relationship_id = str(existing["id"]) if existing else str(uuid.uuid4())
+                try:
+                    strength = int(raw.get("strength", existing["strength"] if existing else 0))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("relationship strength must be an integer") from exc
+                if strength < 0 or strength > 100:
+                    raise ValueError("relationship strength must be between 0 and 100")
+                status = str(raw.get("status") or (existing["status"] if existing else "active"))
+                if status not in VALID_RELATIONSHIP_STATUSES:
+                    raise ValueError("invalid relationship status")
+                description = str(
+                    raw.get("description", existing["description"] if existing else "")
+                )[:2000]
                 if existing:
-                    self._conn.execute(
-                        """UPDATE relationships SET source_id = ?, target_id = ?, relation_type = ?,
-                           strength = ?, status = ?, description = ?, updated_at = ? WHERE id = ?""",
-                        (
-                            source_id,
-                            target_id,
-                            relation_type,
-                            strength,
-                            status,
-                            description,
-                            now,
-                            relationship_id,
-                        ),
-                    )
+                    try:
+                        self._conn.execute(
+                            """UPDATE relationships SET source_id = ?, target_id = ?,
+                               relation_type = ?, strength = ?, status = ?, description = ?,
+                               updated_at = ? WHERE id = ?""",
+                            (
+                                source_id,
+                                target_id,
+                                relation_type,
+                                strength,
+                                status,
+                                description,
+                                now,
+                                relationship_id,
+                            ),
+                        )
+                    except sqlite3.IntegrityError as exc:
+                        raise ValueError(
+                            "这两个人物之间已经有同类型的关系，请直接编辑原来那条"
+                        ) from exc
                 else:
                     self._conn.execute(
                         """INSERT INTO relationships
@@ -1534,9 +1546,12 @@ class NetworkStorage:
         }
         root_id = self._root_id(persona_id)
         allowed_ids = selected_ids | related_ids | {root_id}
-        characters = [item for item in data["characters"] if item["id"] in allowed_ids][
-            : max_characters + 1
-        ]
+        # The people this message is about must survive the cut, so order by
+        # persona, direct match, then one-hop neighbours (sorted() is stable).
+        characters = sorted(
+            (item for item in data["characters"] if item["id"] in allowed_ids),
+            key=lambda item: 0 if item["is_persona"] else 1 if item["id"] in selected_ids else 2,
+        )[: max_characters + 1]
         by_id = {item["id"]: item["name"] for item in data["characters"]}
         lines = [
             "<personal_network_context>",

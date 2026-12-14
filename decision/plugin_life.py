@@ -73,22 +73,25 @@ class LifeMixin:
         summary = self._media_kind_summary(refs)
         cached: list[str] = []
         runtime = self._multimodal
-        if runtime is not None:
-            if event is not None:
+        try:
+            if runtime is not None and event is not None:
                 items = await runtime.collect_for_event(
                     event,
                     list(refs[:4]),
                     wait=float(runtime.settings.int("mm_auto_wait_seconds")),
                 )
                 cached.extend(item.summary for item in items if getattr(item, "ok", False))
-            else:
+            elif runtime is not None:
                 for ref in refs[:4]:
                     item = await runtime.cache.get_for_media(umo, ref.content_key)
                     if item is not None and getattr(item, "ok", False):
                         cached.append(item.summary)
-            if not cached:
+            if runtime is not None and not cached:
                 for item in await runtime.cache.recent_understandings(umo, 2):
                     cached.append(item.summary)
+        except Exception as exc:
+            # The message handler must go on with the plain attachment note.
+            logger.warning("Decision Engine 读取附件理解结果失败：%s", _safe_error(exc))
         detail = ""
         if cached:
             detail = "\n已有理解结果：" + "\n".join(cached)[:800]

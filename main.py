@@ -1019,10 +1019,14 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
         runtime = self._life_runtime
         if event.get_extra("decision_life_proactive", False):
             return
-        if runtime:
-            if self._command_handler_matched(event):
-                runtime._mark_conversation_activity(str(event.unified_msg_origin))
-                return
+        if not runtime:
+            return
+        if self._command_handler_matched(event):
+            runtime._mark_conversation_activity(str(event.unified_msg_origin))
+            return
+        # An exception escaping a message handler makes AstrBot drop the message,
+        # so bookkeeping problems must never cost the user their reply.
+        try:
             await runtime.temporal.prepare_event(event)
             if (
                 runtime.config["continuity_settings"]["enable"]
@@ -1030,7 +1034,12 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
             ):
                 persona = await runtime.personas.resolve(str(event.unified_msg_origin))
                 runtime.delivery.wrap_event(event, persona.id)
+        except Exception as exc:
+            logger.warning("Decision Engine 消息时间校验跳过：%s", _safe_error(exc))
+        try:
             await runtime.record_incoming(event)
+        except Exception as exc:
+            logger.warning("Decision Engine 主动发起记录消息失败：%s", _safe_error(exc))
 
     @filter.event_message_type(
         EventMessageType.GROUP_MESSAGE | EventMessageType.PRIVATE_MESSAGE, priority=130

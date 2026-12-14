@@ -1010,6 +1010,21 @@ class WebUIMixin:
         }
         available.add(DECISION_TOOL_NAME)
         available.update(self._builtin_tool_names())
+        subagent_names = {
+            str(getattr(tool, "name", "")) for tool in await self._all_subagent_objects()
+        }
+        loaded_names = {
+            str(getattr(tool, "name", "")) for tool in self._manager_tool_objects()
+        } | subagent_names
+
+        def saved_offline(key: str) -> set[str]:
+            # An MCP server that is down, or a plugin being reloaded, must not
+            # lose its saved choices because an unrelated setting was saved.
+            return {
+                str(item).strip() for item in (self._setting(key, []) or [])
+            } - loaded_names
+
+        available |= saved_offline("always_keep_tools")
         cleaned = list(
             dict.fromkeys(
                 item.strip() for item in values if item.strip() and item.strip() in available
@@ -1028,6 +1043,7 @@ class WebUIMixin:
             if getattr(tool, "name", None) and is_mcp_tool(tool)
         ]
         available_mcp = {str(getattr(tool, "name", "")) for tool in all_mcp_tools}
+        available_mcp |= saved_offline("always_keep_mcp")
         resolved_mcp_values = self._resolve_mcp_keep_names(mcp_values, all_mcp_tools)
         cleaned_mcp = list(
             dict.fromkeys(
@@ -1046,7 +1062,7 @@ class WebUIMixin:
             str(getattr(skill, "name", ""))
             for skill in self._skill_objects()
             if getattr(skill, "name", None)
-        }
+        } | saved_offline("always_keep_skills")
         cleaned_skills = list(
             dict.fromkeys(
                 item.strip()
@@ -1061,9 +1077,7 @@ class WebUIMixin:
                 if item.strip() in cleaned_skills
             )
         )[:500]
-        available_subagents = {
-            str(getattr(tool, "name", "")) for tool in await self._all_subagent_objects()
-        }
+        available_subagents = subagent_names | saved_offline("always_keep_subagents")
         cleaned_subagents = list(
             dict.fromkeys(
                 item.strip()

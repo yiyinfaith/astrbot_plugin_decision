@@ -345,6 +345,13 @@ class ReplyDelayCoordinator:
                 self._batches.pop(batch.umo, None)
             return tuple(batch.messages)
 
+    async def discard(self, batch: DelayBatch) -> None:
+        """Drop a batch whose owner was cancelled so it stops collecting messages."""
+
+        if self._batches.get(batch.umo) is batch:
+            self._batches.pop(batch.umo, None)
+        batch.settle_event.set()
+
     async def settle_now(self, umo: str) -> DelayBatch | None:
         async with self._lock:
             batch = self._batches.pop(umo, None)

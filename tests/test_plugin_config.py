@@ -1890,3 +1890,133 @@ def test_pre_0415_prompt_in_native_config_is_migrated_and_removed(host):
     assert plugin._setting("decision_pre_prompt") == "native legacy"
     assert "jev_pre_prompt" not in host.config
     assert json.loads(host.path.read_text(encoding="utf-8"))["decision_pre_prompt"] == "native legacy"
+
+
+@pytest.mark.asyncio
+async def test_saving_keeps_choices_of_offline_mcp_and_skills(host):
+    """An MCP server that is down must not lose its checkboxes on any save."""
+
+    plugin = host.module.DecisionPlugin(host.context, host.config)
+    plugin._detail_settings.update(
+        always_keep_mcp=["mcp__files__read"],
+        always_keep_recommend_mcp=["mcp__files__read"],
+        always_keep_skills=["offline_skill"],
+        always_keep_subagents=["offline_agent"],
+        always_keep_tools=["offline_tool"],
+        always_keep_tools_customized=True,
+    )
+    host.body.update(
+        always_keep_tools=["offline_tool", "never_saved"],
+        always_keep_mcp=["mcp__files__read", "mcp__never__saved"],
+        always_keep_recommend_mcp=["mcp__files__read"],
+        always_keep_skills=["offline_skill"],
+        always_keep_subagents=["offline_agent"],
+    )
+    result = await plugin.page_save_settings()
+    assert result["saved"] is True
+    assert result["always_keep_tools"] == ["offline_tool"]
+    assert result["always_keep_mcp"] == ["mcp__files__read"]
+    assert result["always_keep_recommend_mcp"] == ["mcp__files__read"]
+    assert result["always_keep_skills"] == ["offline_skill"]
+    assert result["always_keep_subagents"] == ["offline_agent"]
+    # Unticking still removes them.
+    host.body.update(always_keep_mcp=[], always_keep_recommend_mcp=[])
+    assert (await plugin.page_save_settings())["always_keep_mcp"] == []
+
+
+@pytest.mark.asyncio
+async def test_life_bookkeeping_error_never_escapes_the_message_handler(host):
+    """AstrBot drops a message whose handler raised, so the user got no reply."""
+
+    plugin = host.module.DecisionPlugin(host.context, host.config)
+    recorded = []
+
+    async def broken(event):
+        raise OSError("disk full")
+
+    async def record(event):
+        recorded.append(event)
+        raise OSError("disk full")
+
+    plugin._life_runtime = SimpleNamespace(
+        temporal=SimpleNamespace(prepare_event=broken), record_incoming=record
+    )
+    event = SimpleNamespace(
+        unified_msg_origin="qq:FriendMessage:1", get_extra=lambda key, default=None: default
+    )
+    await plugin.life_observe_message(event)
+    assert recorded == [event]
+
+
+def test_onebot_at_all_is_recognised(host, monkeypatch):
+    class At:
+        def __init__(self, qq):
+            self.qq = qq
+
+    class AtAll(At):
+        pass
+
+    module = ModuleType("astrbot.api.message_components")
+    module.At, module.AtAll, module.Reply = At, AtAll, type("Reply", (), {})
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    plugin = host.module.DecisionPlugin(host.context, host.config)
+    event = SimpleNamespace(get_self_id=lambda: "1", get_messages=lambda: [At("all"), At("1")])
+    assert plugin._message_address_flags(event) == (True, False, True, False)
+
+
+@pytest.mark.asyncio
+async def test_proactive_reply_creates_a_conversation_for_a_fresh_chat(host):
+    """A group nobody has talked to the bot in has no conversation yet."""
+
+    created = []
+
+    async def current(session):
+        return None
+
+    async def new(session, platform_id=None):
+        created.append((session, platform_id))
+        return "cid"
+
+    async def get(session, cid):
+        return {"id": cid} if cid == "cid" else None
+
+    host.context.conversation_manager = SimpleNamespace(
+        get_curr_conversation_id=current, new_conversation=new, get_conversation=get
+    )
+    plugin = host.module.DecisionPlugin(host.context, host.config)
+    plugin.provider, plugin._ready = object(), True
+    enabled = {"message_interjection_enabled", "proactive_reply_enabled"}
+    plugin._bool = lambda key, default=False: key in enabled or (
+        default if key != "non_text_proactive_enabled" else False
+    )
+    plugin._proactive_whitelist_allows = lambda event: True
+    plugin._should_skip_proactive = lambda event: False
+    plugin._direct_reply_requested = lambda event: False
+    plugin._builtin_active_reply_enabled = lambda event: False
+    plugin._message_address_flags = lambda event: (False, False, False, False)
+    plugin._proactive_summoned = lambda event: False
+
+    async def evaluate(**kwargs):
+        answers = {name: {"type": "noul", "noul": 1.0} for name in kwargs["questions"]}
+        return SimpleNamespace(answers=answers)
+
+    plugin._evaluate = evaluate
+    asked = []
+    event = SimpleNamespace(
+        unified_msg_origin="qq:GroupMessage:9",
+        message_obj=SimpleNamespace(message_id="1", timestamp=0),
+        get_extra=lambda key, default=None: default,
+        set_extra=lambda key, value: None,
+        get_message_str=lambda: "今晚吃什么",
+        get_sender_id=lambda: "2",
+        get_sender_name=lambda: "小明",
+        get_self_id=lambda: "1",
+        get_group_id=lambda: "9",
+        get_messages=lambda: [],
+        get_platform_id=lambda: "qq",
+        should_call_llm=lambda value: None,
+        request_llm=lambda **kwargs: asked.append(kwargs) or kwargs,
+    )
+    requests = [item async for item in plugin._proactive_reply_impl(event)]
+    assert created == [("qq:GroupMessage:9", "qq")]
+    assert requests and asked[0]["session_id"] == "cid"

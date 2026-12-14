@@ -58,7 +58,7 @@ class CleanStep(BaseStep):
             # 前缀
             if self.cfg.lead:
                 for s in self.cfg.lead:
-                    if seg.text.startswith(s):
+                    if s and seg.text.startswith(s):
                         removed["前缀"].append(s)
                         seg.text = seg.text[len(s) :]
                         break
@@ -66,7 +66,7 @@ class CleanStep(BaseStep):
             # 后缀
             if self.cfg.tail:
                 for s in self.cfg.tail:
-                    if seg.text.endswith(s):
+                    if s and seg.text.endswith(s):
                         removed["后缀"].append(s)
                         seg.text = seg.text[: -len(s)]
                         break

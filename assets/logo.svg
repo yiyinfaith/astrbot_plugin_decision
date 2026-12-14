@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#46b4ea"/><stop offset=".48" stop-color="#3478e0"/><stop offset="1" stop-color="#4a35bd"/></linearGradient>
+    <radialGradient id="light" cx=".22" cy=".05" r=".85"><stop offset="0" stop-color="#fff" stop-opacity=".32"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="gold" x1=".1" y1="0" x2=".9" y2="1"><stop offset="0" stop-color="#ffe18a"/><stop offset="1" stop-color="#ff9f33"/></linearGradient>
+    <linearGradient id="white" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#dfeaff"/></linearGradient>
+    <linearGradient id="path" gradientUnits="userSpaceOnUse" x1="112" y1="0" x2="330" y2="0"><stop offset="0" stop-color="#fff"/><stop offset=".55" stop-color="#fff"/><stop offset="1" stop-color="#ffd47a"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-40%" width="160%" height="190%"><feDropShadow dx="0" dy="10" stdDeviation="13" flood-color="#131a5e" flood-opacity=".42"/></filter>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#light)"/>
+  <g opacity=".46" fill="none" stroke="#fff" stroke-width="30" stroke-linecap="round">
+    <path d="M112 256C214 256 206 118 344 118"/>
+    <path d="M112 256C214 256 206 394 344 394"/>
+    <circle cx="362" cy="118" r="35" fill="#fff" stroke="none"/>
+    <circle cx="362" cy="394" r="35" fill="#fff" stroke="none"/>
+  </g>
+  <g filter="url(#shadow)">
+    <rect x="112" y="237" width="220" height="38" fill="url(#path)"/>
+    <circle cx="114" cy="256" r="48" fill="url(#white)"/>
+    <circle cx="352" cy="256" r="84" fill="url(#gold)"/>
+  </g>
+  <circle cx="114" cy="256" r="19" fill="#3478e0"/>
+  <path d="M313 259l28 28 52-58" fill="none" stroke="#fff" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
