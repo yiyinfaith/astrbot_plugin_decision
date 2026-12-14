@@ -683,6 +683,46 @@ async def test_partial_delivery_counts_once_and_saves_history(native):
 
 
 @pytest.mark.asyncio
+async def test_dropped_proactive_segment_is_resent(native, monkeypatch):
+    from decision import segment_retry
+
+    monkeypatch.setattr(segment_retry, "RETRY_DELAYS", (0, 0))
+    native.runtime.message_segmenter = SimpleNamespace(
+        split=lambda _text: SimpleNamespace(segments=["甲", "乙", "丙"]),
+        interval_for=lambda _text: 0,
+    )
+    native.context.send_message.side_effect = [True, RuntimeError("dropped"), True, True]
+    assert await dispatch_life_agent(native.runtime, UMO, "internal", 0, "alice", "share")
+    sent = [
+        "".join(c.text for c in call.args[1].chain)
+        for call in native.context.send_message.await_args_list
+    ]
+    assert sent == ["甲", "乙", "乙", "丙"]
+    assert native.runtime.storage.sessions[UMO].sent_count == 1
+
+
+@pytest.mark.asyncio
+async def test_resend_stops_once_the_user_has_spoken(native, monkeypatch):
+    from decision import segment_retry
+
+    monkeypatch.setattr(segment_retry, "RETRY_DELAYS", (0, 0))
+    native.runtime.message_segmenter = SimpleNamespace(
+        split=lambda _text: SimpleNamespace(segments=["甲", "乙"]),
+        interval_for=lambda _text: 0,
+    )
+
+    async def send(_session, chain):
+        if chain.chain[0].text == "乙":
+            monkeypatch.setattr(native.runtime, "validate_commit", AsyncMock(return_value=False))
+            raise RuntimeError("dropped")
+        return True
+
+    native.context.send_message.side_effect = send
+    assert await dispatch_life_agent(native.runtime, UMO, "internal", 0, "alice", "share")
+    assert native.context.send_message.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_unsent_platform_failure_no_quota_or_history(native):
     native.context.send_message.return_value = False
     with pytest.raises(RuntimeError):

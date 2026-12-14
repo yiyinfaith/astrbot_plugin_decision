@@ -268,6 +268,7 @@ class PluginConfig(ConfigNode):
     split: SplitConfig
 
     _plugin_name: str = "astrbot_plugin_outputpro"
+    recall_queue = None  # set by OutputPipelineRuntime
 
     def __init__(self, cfg: AstrBotConfig, context: Context):
         super().__init__(cfg)

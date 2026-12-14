@@ -12,6 +12,8 @@ from typing import Any
 
 from astrbot.api import logger
 
+from .segment_retry import send_with_retry
+
 
 class PlatformUnavailableError(RuntimeError):
     """The target platform instance is absent, proving it is disconnected."""
@@ -327,7 +329,26 @@ async def send_prepared_contact(runtime, task):
         )
         if not allowed:
             raise PlatformSendError(reason)
-        if not await original_send(session, chain):
+        if sent:
+            # Part of the message is out already: finish it.  A first failure
+            # keeps its own handling (nothing sent, the whole task may retry).
+            async def unchanged():
+                now_task = runtime.ledger.get_task(task["id"])
+                return bool(
+                    runtime.enabled
+                    and not runtime._quiet()
+                    and now_task
+                    and now_task["revision"] == task["revision"]
+                    and now_task["status"] == "sending"
+                    and runtime.policy.is_enabled(umo)
+                )
+
+            delivered = await send_with_retry(
+                lambda: original_send(session, chain), still_valid=unchanged
+            )
+        else:
+            delivered = await original_send(session, chain)
+        if not delivered:
             raise PlatformSendError("平台未确认未来联系发送成功")
         sent += 1
         from .life_delivery import plain_text
@@ -457,7 +478,15 @@ async def dispatch_life_agent(
             if any(topic["id"] not in open_ids for topic in offered_topics):
                 raise RuntimeError("候选话题已经结束或已经询问，不再重复发送")
         try:
-            if not await original_send(session, chain):
+            if sent:
+                # Part of the message is out already: finish it.
+                delivered = await send_with_retry(
+                    lambda: original_send(session, chain),
+                    still_valid=lambda: runtime.validate_commit(umo, generation, persona_id),
+                )
+            else:
+                delivered = await original_send(session, chain)
+            if not delivered:
                 raise PlatformSendError("平台未确认主动消息发送成功")
         except Exception as exc:
             if isinstance(exc, PlatformSendError):

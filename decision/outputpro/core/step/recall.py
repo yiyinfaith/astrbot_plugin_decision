@@ -1,7 +1,3 @@
-import asyncio
-
-from aiocqhttp import CQHttp
-
 from astrbot.api import logger
 from astrbot.core.message.components import (
     At,
@@ -32,23 +28,9 @@ class RecallStep(BaseStep):
     def __init__(self, config: PluginConfig):
         super().__init__(config)
         self.cfg = config.recall
-        self.recall_tasks: list[asyncio.Task] = []
-
-    async def initialize(self):
-        pass
-
-    async def terminate(self):
-        """取消所有撤回任务"""
-        for task in self.recall_tasks:
-            task.cancel()
-        await asyncio.gather(*self.recall_tasks, return_exceptions=True)
-        self.recall_tasks.clear()
-
-    def _remove_task(self, task: asyncio.Task):
-        try:
-            self.recall_tasks.remove(task)
-        except ValueError:
-            pass
+        # Owned by the plugin: rebuilding or disabling this pipeline must not
+        # drop a recall that was already promised.
+        self.queue = config.recall_queue
 
     def _is_recall(self, chain: list[BaseMessageComponent]) -> bool:
         """判断消息是否需撤回，并返回原因"""
@@ -59,15 +41,6 @@ class RecallStep(BaseStep):
                         logger.debug(f"包含敏感关键词：{word}")
                         return True
         return False
-
-    async def _recall_msg(self, client: CQHttp, message_id: int):
-        """撤回消息"""
-        await asyncio.sleep(self.cfg.delay)
-        try:
-            await client.delete_msg(message_id=message_id)
-            logger.debug(f"已自动撤回消息: {message_id}")
-        except Exception as e:
-            logger.error(f"撤回消息失败: {e}")
 
     def _is_tg_platform(self, event: AstrMessageEvent) -> bool:
         return str(event.get_platform_name() or "") == "telegram"
@@ -82,14 +55,6 @@ class RecallStep(BaseStep):
 
     def _chain_plain_text(self, chain: list[BaseMessageComponent]) -> str:
         return "".join(seg.text for seg in chain if isinstance(seg, Plain)).strip()
-
-    async def _tg_recall_msg(self, tg_bot, chat_id: str, message_id: int):
-        await asyncio.sleep(self.cfg.delay)
-        try:
-            await tg_bot.delete_message(chat_id=chat_id, message_id=message_id)
-            logger.debug(f"已自动撤回 Telegram 消息: {message_id}")
-        except Exception as e:
-            logger.error(f"撤回 Telegram 消息失败: {e}")
 
     async def handle(self, ctx: OutContext) -> StepResult:
         """对外接口：发消息并撤回"""
@@ -106,23 +71,26 @@ class RecallStep(BaseStep):
                     MessageChain(chain=ctx.chain)
                 )
                 client = ctx.event.bot
+                routing = {"self_id": ctx.bid} if ctx.bid else {}
 
                 send_result = None
                 if ctx.gid:
                     send_result = await client.send_group_msg(
-                        group_id=int(ctx.gid), message=obmsg
+                        group_id=int(ctx.gid), message=obmsg, **routing
                     )
                 elif ctx.uid:
                     send_result = await client.send_private_msg(
-                        user_id=int(ctx.uid), message=obmsg
+                        user_id=int(ctx.uid), message=obmsg, **routing
                     )
 
                 if send_result and (message_id := send_result.get("message_id")):
-                    task = asyncio.create_task(
-                        self._recall_msg(client, int(message_id))
+                    self.queue.add(
+                        platform="aiocqhttp",
+                        platform_id=ctx.event.get_platform_id(),
+                        self_id=ctx.bid,
+                        message_id=int(message_id),
+                        delay=self.cfg.delay,
                     )
-                    task.add_done_callback(self._remove_task)
-                    self.recall_tasks.append(task)
 
                 ctx.chain.clear()
                 return StepResult(
@@ -148,11 +116,13 @@ class RecallStep(BaseStep):
                     payload["message_thread_id"] = message_thread_id
                 sent = await tg_bot.send_message(**payload)
 
-                task = asyncio.create_task(
-                    self._tg_recall_msg(tg_bot, chat_id, int(sent.message_id))
+                self.queue.add(
+                    platform="telegram",
+                    platform_id=ctx.event.get_platform_id(),
+                    chat_id=chat_id,
+                    message_id=int(sent.message_id),
+                    delay=self.cfg.delay,
                 )
-                task.add_done_callback(self._remove_task)
-                self.recall_tasks.append(task)
 
                 ctx.event.stop_event()
                 ctx.chain.clear()

@@ -19,6 +19,7 @@ from typing import Any
 from astrbot.api import logger
 
 from .outputpro_defaults import DEFAULT_OUTPUT_CONFIG
+from .recall_queue import RecallQueue
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -39,9 +40,14 @@ def output_config_defaults() -> dict[str, Any]:
 class OutputPipelineRuntime:
     """Lifecycle and event adapter for the vendored OutputPro pipeline."""
 
-    def __init__(self, context: Any, data_dir: Path) -> None:
+    def __init__(
+        self, context: Any, data_dir: Path, recall_queue: RecallQueue | None = None
+    ) -> None:
         self.context = context
         self.data_dir = data_dir
+        self.recall_queue = recall_queue or RecallQueue(
+            context, data_dir / "pending_recalls.json"
+        )
         self._pipeline: Any | None = None
         self._plugin_config: Any | None = None
         self.error: str = ""
@@ -137,6 +143,7 @@ class OutputPipelineRuntime:
                 )
             plugin_config = PluginConfig(payload, self.context)
             plugin_config.data_dir = self.data_dir
+            plugin_config.recall_queue = self.recall_queue
             self._plugin_config = plugin_config
             self._pipeline = Pipeline(plugin_config)
             await self._pipeline.initialize()

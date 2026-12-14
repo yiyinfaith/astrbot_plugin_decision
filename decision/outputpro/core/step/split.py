@@ -14,6 +14,7 @@ from astrbot.api.message_components import (
     Reply,
 )
 
+from ....segment_retry import send_with_retry
 from ..config import PluginConfig
 from ..model import OutContext, StepName, StepResult
 from .base import BaseStep
@@ -377,15 +378,29 @@ class SplitStep(BaseStep):
 
         logger.debug(f"[Splitter] 消息被分为 {len(segments)} 段")
 
-        # 逐段发送
+        # 逐段发送；上一段补发后仍失败时，后面的段不再逐个重试，避免长时间卡住
+        failing = False
         for i, seg in enumerate(segments[:-1]):
             if seg.is_empty:
                 continue
-            try:
-                await self.plugin_config.context.send_message(
+
+            async def send(seg=seg):
+                return await self.plugin_config.context.send_message(
                     ctx.event.unified_msg_origin,
-                    MessageChain(seg.components),
+                    MessageChain(list(seg.components)),
                 )
+
+            try:
+                sent = await (send() if failing else send_with_retry(send))
+                if sent is False:
+                    raise RuntimeError("平台未连接")
+                failing = False
+            except Exception as e:
+                failing = True
+                logger.error(f"[Splitter] 第{i + 1}段发送失败: {e}")
+                continue
+
+            try:
                 delay = self._calc_delay(
                     seg.text,
                     self.cfg.per_char_delay,
@@ -397,7 +412,7 @@ class SplitStep(BaseStep):
                 else:
                     await asyncio.sleep(delay)
             except Exception as e:
-                logger.error(f"[Splitter] 第{i + 1}段发送失败: {e}")
+                logger.debug(f"[Splitter] 分段间隔等待失败: {e}")
 
         # 最后一段回填
         ctx.chain.clear()

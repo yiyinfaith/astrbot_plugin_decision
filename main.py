@@ -26,6 +26,7 @@ from .decision.plugin_shared import (
     _safe_error,
 )
 from .decision.plugin_webui import WebUIMixin
+from .decision.recall_queue import RecallQueue
 from .decision.input_enhancement.group_wake_suppression import GroupWakeSuppressionModule
 from .decision.input_enhancement.tool_history_context import ToolHistoryContextModule
 
@@ -90,6 +91,9 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
         self._ready = False
         self._active_reply_warning_emitted = False
         self._output_runtime: Any | None = None
+        self._recall_queue = RecallQueue(
+            context, self._plugin_data_dir() / "pending_recalls.json"
+        )
         self._life_runtime: Any | None = None
         self._multimodal: Any | None = None
         self._multimodal_tools: list[Any] = []
@@ -628,6 +632,7 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
             logger.warning(
                 "Decision Engine 未找到 AstrBot 原生决策 Provider；请在 AstrBot 模型提供方中配置并选择。"
             )
+        self._recall_queue.start()
         await self._configure_output_runtime()
         # Multi-modal understanding is independent of 主动对话: its tools and
         # auto-understanding have their own switches.
@@ -716,7 +721,9 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
                 legacy_dir.rmdir()
             except OSError:
                 pass
-            self._output_runtime = OutputPipelineRuntime(self.context, output_dir)
+            self._output_runtime = OutputPipelineRuntime(
+                self.context, output_dir, self._recall_queue
+            )
         config = self._setting("output_pipeline", {})
         if not isinstance(config, Mapping):
             config = {}
@@ -784,6 +791,7 @@ class DecisionPlugin(RoutingMixin, LifeMixin, WebUIMixin, Star):
             except Exception as exc:
                 logger.warning("Decision Engine 输出增强关闭失败：%s", _safe_error(exc))
             self._output_runtime = None
+        await self._recall_queue.close()
 
     def _int(self, key: str, default: int) -> int:
         try:
